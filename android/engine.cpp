@@ -24,6 +24,22 @@ static lua_State* vm;
 static size_t used;
 static int removed;
 static std::string objective;
+struct HudState {
+    int accent=0x73ebc2;
+    bool aim=true,goal=true;
+    std::string label;
+};
+static HudState hud;
+static int uiAccent(lua_State* L){
+    int rgb=0;
+    for(int i=1;i<=3;i++){
+        double n=luaL_checknumber(L,i);
+        if(!(n>=0 && n<=1))return luaL_error(L,"UiSetAccent expects 0..1");
+        rgb=(rgb<<8)|int(n*255+.5);
+    }
+    hud.accent=rgb;
+    return 0;
+}
 
 static void* allocate(void*, void* p, size_t old, size_t n) {
     size_t base = used - (p ? old : 0);
@@ -169,6 +185,20 @@ static void start(const Bytes& vox,const std::string& code) {
         if(!(id>=1 && id<=255 && id==std::floor(id))) return luaL_error(L,"Invalid material");
         world.fragileColumn=int(id);
         return 0;
+    });
+    hud=HudState{};
+    lua_register(vm,"UiSetAccent",uiAccent);
+    lua_register(vm,"UiShowCrosshair",[](lua_State* L){
+        luaL_checktype(L,1,LUA_TBOOLEAN);hud.aim=lua_toboolean(L,1);return 0;
+    });
+    lua_register(vm,"UiShowObjective",[](lua_State* L){
+        luaL_checktype(L,1,LUA_TBOOLEAN);hud.goal=lua_toboolean(L,1);return 0;
+    });
+    lua_register(vm,"UiSetLabel",[](lua_State* L){
+        size_t length=0;
+        const char* text=luaL_checklstring(L,1,&length);
+        if(length>256)return luaL_error(L,"UiSetLabel limit 256 bytes");
+        hud.label.assign(text,length);return 0;
     });
     lua_register(vm,"GetInt",getInt);
     lua_register(vm,"SetString",setString);
@@ -397,7 +427,12 @@ int main() {
         "x=2 function init() SetWalkSpeed(11) end function tick(dt) SetGravityScale(x) end");
     call("tick",.1);
     assert(world.walkSpeed==11 && world.sun==3 && world.gravity==2);
-    for (auto s:{"SetImpactStrength(1,-1)","SetImpactStrength(300,1)","SetFogScale(0/0)","SetGravityScale(0)","SetFinish(1,9)","SetStart(-1,0,0)","while true do end","os.execute('test')","local a={} while true do a={a,a,a,a,a,a,a,a} end","\033Lua"}) {
+    start(vox,"function tick(dt) UiSetAccent(1,.5,0) UiShowCrosshair(false) UiShowObjective(false) UiSetLabel('test') end");
+    call("tick",.1);
+    assert(hud.accent==0xff8000 && !hud.aim && !hud.goal && hud.label=="test");
+    start(vox,"");
+    assert(hud.aim && hud.goal && hud.label.empty());
+    for (auto s:{"UiSetAccent(0/0,0,1)","UiShowObjective(0)","SetImpactStrength(1,-1)","SetImpactStrength(300,1)","SetFogScale(0/0)","SetGravityScale(0)","SetFinish(1,9)","SetStart(-1,0,0)","while true do end","os.execute('test')","local a={} while true do a={a,a,a,a,a,a,a,a} end","\033Lua"}) {
         try {start(vox,s); assert(false);} catch(const std::runtime_error&) {}
     }
     stop();
@@ -435,9 +470,10 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_org_opentd_beta_Home_run(
         call("tick",dt);
         jint stats[]={model->width(),model->height(),model->depth(),removed,int(world.surface.size()),
             world.support.active(),int(world.support.bodies.size())-1,world.support.impacts,
-            int(world.support.peakSpin*1000),world.support.discarded,world.support.broken,world.support.fractured};
-        env->SetIntArrayRegion(frame,0,12,stats);
-        return output(env,objective);
+            int(world.support.peakSpin*1000),world.support.discarded,world.support.broken,world.support.fractured,
+            hud.accent,int(hud.aim),int(hud.goal),int(objective.size())};
+        env->SetIntArrayRegion(frame,0,16,stats);
+        return output(env,objective+hud.label);
     } catch (const std::exception& e) {
         stop();
         return output(env,std::string(1,'\0')+e.what());
@@ -449,8 +485,10 @@ extern "C" JNIEXPORT jstring JNICALL Java_org_opentd_beta_Home_render(
     try {
         if(init) { gpu.init(); return nullptr; }
         if(!model || !w || !h) return nullptr;
-        float a[17];
-        env->GetFloatArrayRegion(input,0,17,a);
+        float a[19];
+        env->GetFloatArrayRegion(input,0,19,a);
+        world.shadows=a[17]!=0;
+        world.debris=a[18]!=0;
         world.userSun=a[14];world.userFog=a[15];world.userGravity=a[16];
         if(a[7]) world.spawn(*model);
         bool first=a[3]!=0;

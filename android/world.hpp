@@ -22,7 +22,7 @@ struct World {
     int tool=-1;
     float swing=0,skyTime=0;
     int sky=0;
-    bool enhanced=true;
+    bool enhanced=true,shadows=true,debris=true;
     float daylight() const {
         if(sky==3) return .5f+.5f*std::cos(skyTime*.05235988f);
         return sky==0?1.f:sky==1?.46f:0.f;
@@ -162,6 +162,7 @@ struct World {
         ++revision;
     }
     void shatter(const Volume& v,Hit h) {
+        if(!debris)return;
         V normal{0,0,0};
         if(h.axis==0) normal.x=h.sign;
         if(h.axis==1) normal.y=h.sign;
@@ -200,7 +201,7 @@ struct World {
         support.advance(v,dt,scale,gravity*userGravity,finish);
         if(!support.chipped.empty()){
             int w=v.width(),h=v.height();
-            for(auto chip:support.chipped){
+            if(debris)for(auto chip:support.chipped){
                 int k=chip.index;
                 V q{k%w+.5f,k/w%h+.5f,k/(w*h)+.5f};
                 const auto& parent=support.bodies[support.owner(k)];

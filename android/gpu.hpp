@@ -148,6 +148,7 @@ uniform float time,torch,grid,day;
 uniform vec4 tuning;
 uniform highp int pass;
 uniform sampler2DShadow shadowMap;
+uniform bool useShadows;
 out vec4 frag;
 
 float hash(vec2 p){
@@ -204,7 +205,7 @@ void main(){
     sunlight*=tuning.x;
     vec3 d=normalize(ray);
     if(sky){frag=vec4(grade(coast(d,haze,sunlight)),1.);return;}
-    float sun=visibility();
+    float sun=useShadows?visibility():1.;
     vec3 n=material.xyz;
     vec3 pos=(ray+eye)/grid;
     vec3 r=reflect(d,n);
@@ -277,7 +278,6 @@ void main(){
     void draw(const World& world,const Camera& cam,int w,int h,float time=0) {
         const int width=w,height=h;
         if(world.enhanced) {
-            if(h>810) {w=int(810.f*w/h+.5f);h=810;}
             post.begin(w,h);
         }
         glViewport(0,0,w,h);
@@ -319,7 +319,9 @@ void main(){
         glUniformMatrix3fv(glGetUniformLocation(program,"lightBasis"),1,GL_FALSE,basis);
 
         glUniform1i(glGetUniformLocation(program,"sky"),0);
-        if(lastDay!=day || lastPose!=world.support.revision || uploaded!=world.revision) {
+        glUniform1i(glGetUniformLocation(program,"useShadows"),world.shadows);
+        if(!world.shadows)lastDay=-1;
+        if(world.shadows && (lastDay!=day || lastPose!=world.support.revision || uploaded!=world.revision)) {
             glBindFramebuffer(GL_FRAMEBUFFER,shadows);
             glViewport(0,0,shadowSize,shadowSize);
             glClear(GL_DEPTH_BUFFER_BIT);

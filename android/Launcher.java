@@ -24,31 +24,45 @@ final class Launcher {
     final ArrayList<String> errors=new ArrayList<>();
     final SharedPreferences prefs;
     boolean loading=true;
-    static final int PAPER=Color.WHITE,INK=0xff151515;
+    final int PAPER,INK,accent,surface,contrast;
     Launcher(Home home){
         h=home;
         prefs=h.getPreferences(0);
         width=h.getResources().getConfiguration().screenWidthDp;
+        int theme=prefs.getInt("theme",0);
+        boolean dark=theme==0 || (theme>=2 && (h.getResources().getConfiguration().uiMode&48)==32);
+        boolean monet=theme==3 && Build.VERSION.SDK_INT>=31;
+        PAPER=monet?h.getColor(dark?android.R.color.system_neutral1_900:android.R.color.system_neutral1_10):dark?Color.BLACK:Color.WHITE;
+        INK=dark?0xfff4f4f4:0xff151515;
+        surface=monet?h.getColor(dark?android.R.color.system_neutral2_800:android.R.color.system_neutral2_100):dark?0xff191b1d:0xffeff0f2;
+        accent=monet?h.getColor(dark?android.R.color.system_accent1_200:android.R.color.system_accent1_600):
+            theme==3?(dark?0xffd0bcff:0xff6750a4):INK;
+        contrast=dark?Color.BLACK:Color.WHITE;
+        h.getWindow().setStatusBarColor(PAPER);
+        h.getWindow().setNavigationBarColor(PAPER);
+        h.getWindow().getDecorView().setSystemUiVisibility(dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|
+            (Build.VERSION.SDK_INT>=26?View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0));
         LinearLayout root=new LinearLayout(h);
         root.setBackgroundColor(PAPER);
-        LinearLayout side=column(),body=column();
+        LinearLayout side=column();body=column();
         root.addView(side,weight(23));
         root.addView(line(),new LinearLayout.LayoutParams(stroke(),-1));
-        root.addView(body,weight(77));
-        TextView logo=text("OpenTD",.053f);
-        side.addView(logo,new LinearLayout.LayoutParams(-1,0,36));
-        side.addView(line(),-1,stroke());
+        right=new FrameLayout(h);root.addView(right,weight(77));
+        right.addView(body,-1,-1);
+        scroll=new ScrollView(h);right.addView(scroll,-1,-1);
+        content=column();content.setPadding(dp(18),dp(6),dp(18),dp(18));scroll.addView(content);
+        TextView logo=text("OpenTD",.047f);
+        side.addView(logo,new LinearLayout.LayoutParams(-1,0,24));
         LinearLayout nav=column();
-        int pad=dp(Math.round(width*.019f));
-        nav.setPadding(pad,dp(6),pad,dp(6));
-        side.addView(nav,new LinearLayout.LayoutParams(-1,0,64));
-        nav.setGravity(Gravity.CENTER_HORIZONTAL);
-        nav.addView(new View(h),new LinearLayout.LayoutParams(-1,0,1));
-        link(nav,"Настройки",v->options());
-        link(nav,"О OpenTD",v->message("О OpenTD","Независимый воксельный движок для Android.\nGPL-3.0-only  ·  OpenGL ES 3\n\nИсходный код и лицензии\nhttps://github.com/rolipayr15/openTD"));
-        link(nav,"Документация",v->message("Документация",
-            "Настройки → Доступ к файлам. Во внутреннем накопителе появятся папки openTD.\n\nКарты — maps\nПерсонажи — characters\nОружие — guns\nСюжетные моды — storys\nДругие моды — other\n\nПоместите в раздел ZIP или папку мода и вернитесь в меню. Для сцены нужен main.xml, для скрипта — main.lua. Категория определяет вкладку. Поддержка Lua и XML частичная.\n\nНажмите на название для описания и параметров. Включённые скрипты работают во всех сценах. Импорт и журнал доступны в настройках."));
-        nav.addView(new View(h),new LinearLayout.LayoutParams(-1,0,3));
+        nav.setPadding(dp(9),0,dp(9),dp(8));
+        side.addView(nav,new LinearLayout.LayoutParams(-1,0,76));
+        for(int i=0;i<5;i++){
+            int n=i;
+            TextView link=links[i]=text(sections[i],.018f);
+            link.setOnClickListener(v->navigate(n));
+            LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(-1,0,1);
+            size.setMargins(0,dp(3),0,dp(3));nav.addView(link,size);
+        }
         LinearLayout header=new LinearLayout(h);
         body.addView(header,-1,dp(Math.max(46,Math.min(64,width/20))));
         float[] sizes={15,21,21,16,27};
@@ -68,18 +82,31 @@ final class Launcher {
         body.addView(panel,lp);
         list=new ListView(h);
         list.setDivider(null);
+        list.setVerticalScrollBarEnabled(true);
+        list.setScrollbarFadingEnabled(false);
+        list.setScrollBarStyle(View.SCROLLBARS_INSIDE_INSET);
+        if(Build.VERSION.SDK_INT>=29)list.setVerticalScrollbarThumbDrawable(round(accent));
+        list.setOnScrollListener(new AbsListView.OnScrollListener(){
+            public void onScrollStateChanged(AbsListView v,int state){}
+            public void onScroll(AbsListView v,int first,int count,int total){
+                if(shown>=0 && total>0 && v.getChildCount()>0 && !restoring){
+                    h.positions[shown]=first;h.offsets[shown]=v.getChildAt(0).getTop();
+                }
+            }
+        });
         list.setSelector(new ColorDrawable(Color.TRANSPARENT));
         panel.addView(list,new LinearLayout.LayoutParams(-1,0,1));
         status=text("",.014f);
         status.setTypeface(Typeface.DEFAULT);
-        status.setTextColor(0xff565656);
+        status.setTextColor(INK);
         status.setMaxLines(2);
         status.setOnClickListener(v->{if(!errors.isEmpty())message("Ошибки загрузки",android.text.TextUtils.join("\n\n",errors));});
         panel.addView(status,-1,-2);
         h.status=status;
         h.setContentView(root);
-        show();
+        navigate(h.section);
     }
+    boolean restoring;
     int dp(int n){return h.dp(n);}
     int stroke(){return Math.max(1,dp(1));}
     LinearLayout column(){LinearLayout l=new LinearLayout(h);l.setOrientation(LinearLayout.VERTICAL);return l;}
@@ -87,7 +114,7 @@ final class Launcher {
     View line(){View v=new View(h);v.setBackgroundColor(INK);return v;}
     GradientDrawable box(){
         GradientDrawable d=new GradientDrawable();
-        d.setCornerRadius(dp(5));d.setColor(PAPER);d.setStroke(stroke(),INK);return d;
+        d.setCornerRadius(dp(5));d.setColor(PAPER);d.setStroke(stroke(),(INK&0xffffff)|0x44000000);return d;
     }
     TextView text(String title,float ratio){
         TextView t=new TextView(h);
@@ -102,33 +129,130 @@ final class Launcher {
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         return t;
     }
-    void link(LinearLayout nav,String title,View.OnClickListener action){
-        FrameLayout hit=new FrameLayout(h);
-        TextView label=text(title,title.length()>10?.018f:.024f);
-        label.setBackground(box());
-        hit.addView(label,new FrameLayout.LayoutParams(-1,dp(Math.max(30,Math.min(46,width/30))),Gravity.CENTER));
-        hit.setOnClickListener(action);
-        nav.addView(hit,new LinearLayout.LayoutParams(-1,0,3));
+    final String[] sections={"Главная","Мультиплеер","Настройки","Документация","О OpenTD"};
+    final TextView[] links=new TextView[5];
+    FrameLayout right;
+    LinearLayout body,content;
+    ScrollView scroll;
+    int shown=-1;
+    boolean sub;
+    void navigate(int page){
+        h.section=page;
+        sub=false;
+        for(int i=0;i<links.length;i++)mark(links[i],page==i);
+        if(page==0){
+            scroll.setVisibility(View.GONE);
+            body.setVisibility(View.VISIBLE);
+            h.status=status;
+            show();return;
+        }
+        begin(sections[page]);
+        sub=false;
+        switch(page){
+        case 1:
+            TextView soon=text("Soon...",.047f);
+            soon.setTextColor(accent);
+            content.addView(soon,-1,dp(150));break;
+        case 2:options();break;
+        case 3:
+            note("Добавление модов","В настройках откройте доступ к файлам или выберите ручной импорт. Папки в openTD соответствуют вкладкам.");
+            for(int i=0;i<5;i++)note(TABS[i].replace('\n',' '),"openTD/"+Library.DIRS[i]);
+            note("Формат","ZIP или папка с main.xml для сцены или main.lua для скрипта. Включённый скрипт действует во всех сценах. Поддержка Lua и XML частичная.");
+            note("Управление","Слева движение, справа обзор. Коснитесь мира для удара или нажмите «Удар» по прицелу. Удерживайте присед. Кнопка ••• открывает свет, время суток, камеру и сброс.");
+            note("Lua HUD","UiSetAccent(r,g,b)  ·  UiShowCrosshair(true)  ·  UiShowObjective(true)  ·  UiSetLabel(\"Текст\")");
+            break;
+        case 4:
+            note("OpenTD   /   0.9.0 Beta 1","Независимый воксельный движок для Android.\nGPL-3.0-only   ·   OpenGL ES 3   ·   ARM64\n\nПроект не связан с Tuxedo Labs.");
+            action("Исходный код и лицензии  ↗",v->{
+                try{h.startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://github.com/rolipayr15/openTD")));}
+                catch(ActivityNotFoundException e){h.error(e);}
+            });break;
+        }
     }
-    void message(String title,String message){
-        new AlertDialog.Builder(h).setTitle(title).setMessage(message).setPositiveButton("Закрыть",null).show();
+    void mark(TextView t,boolean on){
+        t.setSelected(on);t.setTextColor(on?contrast:INK);
+        t.setBackground(round(on?accent:surface));
+    }
+    GradientDrawable round(int fill){
+        GradientDrawable d=new GradientDrawable();d.setColor(fill);d.setCornerRadius(dp(10));return d;
+    }
+    void begin(String title){
+        sub=true;
+        body.setVisibility(View.GONE);scroll.setVisibility(View.VISIBLE);
+        content.removeAllViews();scroll.scrollTo(0,0);
+        TextView heading=text(title,.029f);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        content.addView(heading,-1,dp(50));
+        h.status=new TextView(h);h.status.setTextColor(accent);
+        content.addView(h.status,-1,-2);
+    }
+    void note(String title,String value){
+        TextView t=text(title,.018f);
+        t.setTextColor(accent);t.setGravity(Gravity.START);
+        content.addView(t,-1,-2);
+        if(value.isEmpty())return;
+        TextView msg=new TextView(h);msg.setText(value);msg.setTextSize(15);
+        msg.setTextColor(INK);msg.setPadding(dp(3),dp(6),dp(3),dp(14));
+        content.addView(msg,-1,-2);
+    }
+    TextView action(String title,View.OnClickListener click){
+        TextView t=text(title,.017f);
+        t.setGravity(Gravity.CENTER_VERTICAL);t.setPadding(dp(14),0,dp(14),0);
+        t.setTypeface(Typeface.DEFAULT_BOLD);t.setBackground(round(surface));t.setOnClickListener(click);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(48));lp.bottomMargin=dp(6);
+        content.addView(t,lp);return t;
+    }
+    void message(String title,String msg){
+        begin(title);note("",msg);action("Назад",v->navigate(h.section));
+    }
+    void choice(String key,String[] labels,int selected,java.util.function.IntConsumer apply){
+        LinearLayout row=new LinearLayout(h);content.addView(row,-1,dp(56));
+        TextView[] buttons=new TextView[labels.length];
+        for(int i=0;i<labels.length;i++){
+            int n=i;
+            TextView b=buttons[i]=text(labels[i],.015f);
+            b.setTypeface(Typeface.DEFAULT_BOLD);mark(b,i==selected);
+            LinearLayout.LayoutParams lp=weight(1);lp.setMargins(dp(2),dp(4),dp(2),dp(4));row.addView(b,lp);
+            b.setOnClickListener(v->{
+                prefs.edit().putInt(key,n).apply();
+                for(int j=0;j<buttons.length;j++)mark(buttons[j],j==n);
+                apply.accept(n);
+            });
+        }
+    }
+    void toggle(String title,String key,boolean fallback){
+        Switch sw=new Switch(h);
+        sw.setText(title);sw.setTextSize(15);sw.setTextColor(INK);sw.setChecked(prefs.getBoolean(key,fallback));
+        sw.setThumbTintList(android.content.res.ColorStateList.valueOf(accent));
+        sw.setTrackTintList(android.content.res.ColorStateList.valueOf((INK&0xffffff)|0x55000000));
+        sw.setOnCheckedChangeListener((b,on)->{
+            prefs.edit().putBoolean(key,on).apply();
+            if(key.equals("enhanced"))h.enhanced=on;
+        });
+        content.addView(sw,-1,dp(48));
     }
     void options(){
-        String[] choices={"Доступ к файлам  ·  "+(h.allowed()?"разрешён":"запросить"),"Обновить список",
-            "Импорт ZIP","Импорт из папки",h.graphicsLabel(),"Сохранить журнал","Отключить все скрипты"};
-        new AlertDialog.Builder(h).setTitle("Настройки").setItems(choices,(d,i)->{
-            switch(i){
-            case 0:h.permission();break;
-            case 1:h.refresh();break;
-            case 2:h.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),1);break;
-            case 3:h.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),3);break;
-            case 4:h.enhanced=!h.enhanced;prefs.edit().putBoolean("enhanced",h.enhanced).apply();options();break;
-            case 5:h.startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
-                .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"openTD.log"),2);break;
-            case 6:prefs.edit().remove("addons").apply();show();break;
-            }
-        }).show();
+        note("Тема меню","");
+        choice("theme",new String[]{"Чёрная","Белая","Системная","Monet • M3"},prefs.getInt("theme",0),n->h.refresh());
+        note("Разрешение 3D","");
+        choice("resolution",new String[]{"Авто","50%","67%","80%","100%"},prefs.getInt("resolution",0),n->{});
+        note("Графика","Авто ограничивает высоту кадра до 810 пикселей. Интерфейс сохраняет разрешение экрана.");
+        toggle("Отражения и свечение","enhanced",true);
+        toggle("Динамические тени","shadows",true);
+        toggle("Мелкие осколки","debris",true);
+        note("Интерфейс","");
+        toggle("FPS, время кадра, джиттер и разрешение","stats",false);
+        toggle("Прицел","aim",true);
+        toggle("Подсказки задания","objective",true);
+        note("Моды и файлы","Разрешение на все файлы нужно для автопоиска в openTD. Можно использовать ручной импорт без этого разрешения.");
+        action("Доступ к файлам   ·   "+(h.allowed()?"Разрешён":"Запросить"),v->h.permission());
+        action("Обновить список",v->{h.section=0;h.refresh();});
+        action("Импорт ZIP",v->h.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),1));
+        action("Импорт из папки",v->h.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),3));
+        action("Отключить все скрипты",v->{prefs.edit().remove("addons").apply();navigate(0);});
+        action("Сохранить журнал",v->h.startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"openTD.log"),2));
     }
     interface Loader {Home.Mod load()throws Exception;}
     static class Item {
@@ -195,14 +319,13 @@ final class Launcher {
     }
     void show(){
         for(int i=0;i<tabs.length;i++){
-            boolean on=i==h.category;
-            tabs[i].setBackgroundColor(on?PAPER:0xfff2f2f2);
-            tabs[i].setSelected(on);
-            tabs[i].setPaintFlags(on?tabs[i].getPaintFlags()|Paint.UNDERLINE_TEXT_FLAG:tabs[i].getPaintFlags()&~Paint.UNDERLINE_TEXT_FLAG);
+            mark(tabs[i],i==h.category);
         }
         ArrayList<Item> visible=new ArrayList<>();
         for(Item m:items)if(m.tab==h.category)visible.add(m);
         Set<String> active=h.enabled();
+        restoring=true;
+        shown=h.category;
         list.setAdapter(new BaseAdapter(){
             public int getCount(){return visible.size();}
             public Item getItem(int i){return visible.get(i);}
@@ -222,7 +345,7 @@ final class Launcher {
                 row.addView(title,new LinearLayout.LayoutParams(0,-1,1));
                 boolean on=active.contains(item.id);
                 TextView action=text(item.scene?"Играть":on?"Отключить":"Включить",item.scene?.021f:.016f);
-                action.setTypeface(Typeface.DEFAULT_BOLD);action.setBackground(box());
+                action.setTypeface(Typeface.DEFAULT_BOLD);mark(action,item.scene || on);
                 FrameLayout hit=new FrameLayout(h);
                 hit.setOnClickListener(v->activate(item,on));
                 hit.addView(action,new FrameLayout.LayoutParams(-1,dp(36),Gravity.CENTER));
@@ -230,28 +353,34 @@ final class Launcher {
                 return cell;
             }
         });
+        list.setSelectionFromTop(Math.min(h.positions[shown],Math.max(0,visible.size()-1)),h.offsets[shown]);
+        list.post(()->restoring=false);
         String hint=loading?"Поиск модов…":visible.isEmpty()?"Пока пусто  ·  openTD/"+Library.DIRS[h.category]:"";
         if(!errors.isEmpty())hint+="   Показать ошибки ("+errors.size()+")";
         status.setText(hint);
     }
     void details(Item item){
-        AlertDialog.Builder d=new AlertDialog.Builder(h).setTitle(item.name)
-            .setMessage(item.author+"\n\n"+item.desc+"\n\n"+item.path).setNegativeButton("Закрыть",null);
-        if(item.scene)d.setPositiveButton("Настроить сцену",(a,b)->h.settings(item.id));
-        if(item.local!=null)d.setNeutralButton("Удалить",(a,b)->new AlertDialog.Builder(h)
-            .setMessage("Удалить локальную копию?").setNegativeButton("Отмена",null)
-            .setPositiveButton("Удалить",(c,k)->{if(item.local.delete())h.refresh();}).show());
-        d.show();
+        begin(item.name);
+        note(item.author,item.desc+"\n\n"+item.path);
+        if(item.scene)h.settings(item.id);
+        if(item.local!=null)action("Удалить локальную копию",v->{
+            begin("Удалить локальную копию?");
+            note(item.name,"Исходные файлы останутся на устройстве.");
+            action("Удалить",b->{if(item.local.delete())h.refresh();else h.status.setText("Ошибка удаления");});
+            action("Отмена",b->details(item));
+        });
+        action("Назад",v->navigate(0));
     }
     void activate(Item item,boolean on){
         if(loading || h.launcher!=this)return;
         if(!on && item.id.startsWith("shared-") && !prefs.getBoolean("trusted/"+item.id,false)){
-            new AlertDialog.Builder(h).setTitle(item.name)
-                .setMessage(item.path+"\n\nЯ имею право использовать эти файлы и доверяю этому моду. Скрипты могут менять поведение игры.")
-                .setNegativeButton("Отмена",null).setPositiveButton("Подтверждаю",(a,b)->{
-                    prefs.edit().putBoolean("trusted/"+item.id,true).apply();
-                    activate(item,false);
-                }).show();
+            begin(item.name);
+            note(item.path,"Я имею право использовать эти файлы и доверяю этому моду. Скрипты могут менять поведение игры.");
+            action("Подтверждаю",v->{
+                prefs.edit().putBoolean("trusted/"+item.id,true).apply();
+                navigate(0);activate(item,false);
+            });
+            action("Отмена",v->navigate(0));
             return;
         }
         Set<String> active=h.enabled();

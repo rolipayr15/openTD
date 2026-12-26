@@ -26,7 +26,8 @@ public class Home extends Activity {
     native String render(int w,int h,float[] input,float dt,boolean init);
     static final int MINT=0xff73ebc2;
     Launcher launcher;
-    int category;
+    int category,section;
+    final int[] positions=new int[5],offsets=new int[5];
     final java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
     java.util.concurrent.Future<?> indexing;
     TextView status;
@@ -47,11 +48,12 @@ public class Home extends Activity {
         enhanced=getPreferences(MODE_PRIVATE).getBoolean("enhanced",true);
         status=new TextView(this);
         journal=new File(getFilesDir(),"beta.log");
-        log("openTD 0.8.0-beta.1 / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
+        log("openTD 0.9.0-beta.1 / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
+        section=b==null?0:b.getInt("section",0);
         category=b==null?0:b.getInt("tab",0);
     }
     protected void onSaveInstanceState(Bundle state){
-        state.putInt("tab",category);
+        state.putInt("section",section);state.putInt("tab",category);
         super.onSaveInstanceState(state);
     }
     boolean allowed(){
@@ -80,9 +82,6 @@ public class Home extends Activity {
         if(indexing!=null)indexing.cancel(true);
         launcher=new Launcher(this);
         indexing=worker.submit(launcher::index);
-    }
-    String graphicsLabel(){
-        return enhanced?"Графика  ·  Отражения и свечение":"Графика  ·  Без постобработки";
     }
     void menu(){
         if(board!=null){board.removeCallbacks(clock);board.onPause();}
@@ -171,17 +170,27 @@ public class Home extends Activity {
             names[i]=(p.endsWith(".lua")?"Скрипт":p.endsWith(".vox")?"Модель":"Сцена")+"  ·  "+path;
         }
         checked[0]=names.length==1;
-        new AlertDialog.Builder(this).setTitle("Найдено "+names.length+"  ·  EXE и библиотеки пропущены: "+c.programs)
-            .setMultiChoiceItems(names,checked,(d,i,on)->checked[i]=on)
-            .setNegativeButton("Отмена",null).setPositiveButton("Далее",(d,i)->{
-                List<String> chosen=new ArrayList<>();
-                for(int k=0;k<checked.length;k++)if(checked[k])chosen.add(choices.get(k));
-                if(chosen.isEmpty() || chosen.size()>32){status.setText("Выбери от 1 до 32 модов");return;}
-                new AlertDialog.Builder(this).setTitle("Импорт модов · "+chosen.size())
-                    .setMessage("Я подтверждаю, что имею право использовать выбранные файлы в openTD.\n\nИмпортируйте только доверенные моды. Скопируются данные сцен и скрипты. Исполняемые файлы ПК не запускаются. Поддержка Lua и XML частичная.")
-                    .setNegativeButton("Отмена",null)
-                    .setPositiveButton("Подтверждаю",(a,b)->importMods(c,chosen)).show();
-            }).show();
+        Launcher page=launcher;
+        page.begin("Импорт   ·   "+names.length);
+        page.note(Launcher.TABS[category],"Выберите до 32 модов. EXE и библиотеки пропущены — "+c.programs);
+        for(int i=0;i<names.length;i++){
+            int n=i;
+            CheckBox box=new CheckBox(this);
+            box.setTextColor(page.INK);box.setText(names[i]);box.setChecked(checked[i]);
+            box.setButtonTintList(android.content.res.ColorStateList.valueOf(page.accent));
+            box.setOnCheckedChangeListener((b,on)->checked[n]=on);
+            page.content.addView(box,-1,-2);
+        }
+        page.note("Подтверждение","Я имею право использовать выбранные файлы в openTD и доверяю им. Поддержка Lua и XML частичная.");
+        page.action("Подтверждаю и импортирую",v->{
+            List<String> chosen=new ArrayList<>();
+            for(int i=0;i<checked.length;i++)if(checked[i])chosen.add(choices.get(i));
+            if(chosen.isEmpty() || chosen.size()>32){
+                page.scroll.scrollTo(0,0);status.setText("Выбери от 1 до 32 модов");return;
+            }
+            page.navigate(0);importMods(c,chosen);
+        });
+        page.action("Отмена",v->page.navigate(2));
     }
     void importMods(Catalog c,List<String> paths) {
         if(scanning)return;
@@ -207,8 +216,7 @@ public class Home extends Activity {
                 scanning=false;
                 if(isDestroyed() || isFinishing() || board!=null)return;
                 menu();Toast.makeText(this,result,Toast.LENGTH_SHORT).show();
-                if(errors.length()>0)new AlertDialog.Builder(this).setTitle(result)
-                    .setMessage(errors.toString()).setPositiveButton("Закрыть",null).show();
+                if(errors.length()>0)launcher.message(result,errors.toString());
             });
         },"openTD-import").start();
     }
@@ -282,18 +290,16 @@ public class Home extends Activity {
     }
     void settings(String key){
         SharedPreferences prefs=getPreferences(MODE_PRIVATE);
-        LinearLayout box=new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20),dp(4),dp(20),dp(4));
-        ScrollView scroll=new ScrollView(this);
-        scroll.addView(box);
+        LinearLayout box=launcher.content;
         String[] names={"Солнце","Дымка","Гравитация"};
         SeekBar[] bars=new SeekBar[3];
         for(int i=0;i<bars.length;i++){
             TextView label=new TextView(this);
-            box.addView(label);
+            label.setTextColor(launcher.INK);box.addView(label);
             SeekBar bar=bars[i]=new SeekBar(this);
             bar.setMax(175);
+            bar.setThumbTintList(android.content.res.ColorStateList.valueOf(launcher.accent));
+            bar.setProgressTintList(android.content.res.ColorStateList.valueOf(launcher.accent));
             String name=names[i];
             bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
                 public void onProgressChanged(SeekBar b,int v,boolean user){label.setText(name+"  ·  "+(v+25)+"%");}
@@ -304,17 +310,17 @@ public class Home extends Activity {
             label.setText(name+"  ·  "+(bar.getProgress()+25)+"%");
             box.addView(bar);
         }
-        new AlertDialog.Builder(this).setTitle("Множители сцены").setView(scroll)
-            .setNegativeButton("Отмена",null)
-            .setNeutralButton("Сброс",(d,j)->{
-                SharedPreferences.Editor e=prefs.edit();
-                for(int i=0;i<3;i++)e.remove(key+i);
-                e.apply();
-            }).setPositiveButton("Сохранить",(d,j)->{
-                SharedPreferences.Editor e=prefs.edit();
-                for(int i=0;i<3;i++)e.putInt(key+i,25+bars[i].getProgress());
-                e.apply();
-            }).show();
+        launcher.action("Сохранить параметры",v->{
+            SharedPreferences.Editor e=prefs.edit();
+            for(int i=0;i<3;i++)e.putInt(key+i,25+bars[i].getProgress());
+            e.apply();launcher.navigate(0);
+        });
+        launcher.action("Сбросить параметры",v->{
+            for(SeekBar bar:bars)bar.setProgress(75);
+            SharedPreferences.Editor e=prefs.edit();
+            for(int i=0;i<3;i++)e.remove(key+i);
+            e.apply();
+        });
     }
     void play(Mod m,String key) {
         try {
@@ -327,39 +333,40 @@ public class Home extends Activity {
             viewport.setMotionEventSplittingEnabled(true);
             viewport.addView(board);
             viewport.addView(board.hud);
-            LinearLayout top=new LinearLayout(this);
-            top.setBackgroundColor(0xa6101923);
-            viewport.addView(top,new FrameLayout.LayoutParams(-1,dp(42),Gravity.TOP));
-            control(top,"← Моды",v->menu());
-            status=new TextView(this);
-            status.setGravity(Gravity.CENTER);
-            status.setTextColor(Color.WHITE);
-            status.setTextSize(13);
-            status.setMaxLines(2);
-            top.addView(status,new LinearLayout.LayoutParams(0,-1,1));
+            LinearLayout top=dock(viewport,Gravity.TOP|Gravity.RIGHT,8);
+            LinearLayout extras=dock(viewport,Gravity.TOP|Gravity.RIGHT,62);
+            extras.setVisibility(View.GONE);
+            control(top,"•••",v->extras.setVisibility(extras.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE))
+                .setContentDescription("Свет, время суток, камера и сброс");
+            LinearLayout home=dock(viewport,Gravity.TOP|Gravity.LEFT,8);
+            control(home,"‹ Меню",v->menu());
+            status=badge(viewport,Gravity.TOP|Gravity.CENTER_HORIZONTAL,10,46);
+            board.custom=badge(viewport,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL,78,36);
+            board.stats=badge(viewport,Gravity.TOP|Gravity.LEFT,64,32);
+            board.stats.setTypeface(Typeface.MONOSPACE);
+            board.stats.setTextSize(11);
+            board.stats.setMaxLines(3);
             String[] skies={"День","Закат","Ночь","Цикл"};
-            control(top,skies[0],v->{
+            control(extras,skies[0],v->{
                 board.sky=(board.sky+1)%skies.length;
                 ((Button)v).setText(skies[board.sky]);
                 log("sky="+board.sky);
             });
-            control(top,"Свет",v->{
+            control(extras,"Свет",v->{
                 board.flash=!board.flash;
                 ((Button)v).setText(board.flash?"Свет ✓":"Свет");
             });
-            control(top,"Сброс",v->board.reset());
-            LinearLayout bar=new LinearLayout(this);
-            bar.setMotionEventSplittingEnabled(true);
-            FrameLayout.LayoutParams dock=new FrameLayout.LayoutParams(-2,dp(50),Gravity.BOTTOM|Gravity.RIGHT);
-            dock.setMargins(0,0,dp(10),dp(10));
-            viewport.addView(bar,dock);
+            control(extras,"Сброс",v->board.reset());
+            LinearLayout bar=dock(viewport,Gravity.BOTTOM|Gravity.RIGHT,14);
             String[] names={"Кирка","Бур","Молот"};
             control(bar,"Бур ↻",v->{
                 board.tool=(board.tool+1)%3;
                 ((Button)v).setText(names[board.tool]+" ↻");
                 board.hud.invalidate();
             });
-            control(bar,"Удар",v->board.use(0,0));
+            board.hit=control(bar,"Удар",v->board.use(0,0));
+            board.hit.setBackground(pill(MINT));
+            board.hit.setTextColor(Color.BLACK);
             Button low=control(bar,"Присесть",null);
             low.setOnTouchListener((v,e)->{
                 boolean hold=e.getActionMasked()==MotionEvent.ACTION_DOWN || e.getActionMasked()==MotionEvent.ACTION_MOVE;
@@ -367,7 +374,7 @@ public class Home extends Activity {
                     board.low=hold;
                     log("crouch="+hold);
                 }
-                v.setBackgroundColor(hold?0xe3367060:0xd5102431);
+                v.setPressed(hold);
                 return true;
             });
             Button jump=control(bar,"Прыжок",null);
@@ -378,7 +385,7 @@ public class Home extends Activity {
                 }
                 return true;
             });
-            control(top,"Орбита",v->{
+            control(extras,"Орбита",v->{
                 board.first=!board.first;
                 board.reset();
                 ((Button)v).setText(board.first?"Орбита":"Игрок");
@@ -399,7 +406,19 @@ public class Home extends Activity {
         if(reply.length>0 && reply[0]==0) {
             menu(); error(new IOException(new String(reply,1,reply.length-1,UTF_8))); return;
         }
-        String text=new String(reply,UTF_8);
+        int split=board.frame[15];
+        String text=new String(reply,0,split,UTF_8);
+        String extra=new String(reply,split,reply.length-split,UTF_8);
+        int color=0xff000000|board.frame[12];
+        boolean aim=board.aim && board.frame[13]!=0;
+        if(color!=board.accent || aim!=board.reticle){
+            board.accent=color;board.reticle=aim;board.hud.invalidate();
+            board.hit.setBackground(pill(color));
+            board.hit.setTextColor(Color.red(color)*3+Color.green(color)*6+Color.blue(color)>1460?Color.BLACK:Color.WHITE);
+        }
+        status.setVisibility(board.goals && board.frame[14]!=0 && !text.isEmpty()?View.VISIBLE:View.GONE);
+        board.custom.setTextColor(color);board.custom.setText(extra);
+        board.custom.setVisibility(extra.isEmpty()?View.GONE:View.VISIBLE);
         if(!text.contentEquals(status.getText())) {
             status.setText(text);
             if(board.frame[3]>0) log("objective changed removed="+board.frame[3]);
@@ -423,19 +442,34 @@ public class Home extends Activity {
             if(board!=null) board.postDelayed(this,100);
         }
     };
-    Button control(LinearLayout row,String text,View.OnClickListener action) {
+    android.graphics.drawable.GradientDrawable pill(int color){
+        android.graphics.drawable.GradientDrawable shape=new android.graphics.drawable.GradientDrawable();
+        shape.setColor(color);shape.setCornerRadius(dp(18));shape.setStroke(dp(1),0x38ffffff);return shape;
+    }
+    void anchor(FrameLayout root,View child,int gravity,int inset,int height){
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-2,height,gravity);
+        lp.setMargins(dp(10),dp(inset),dp(10),dp(inset));root.addView(child,lp);
+    }
+    LinearLayout dock(FrameLayout root,int gravity,int inset){
+        LinearLayout row=new LinearLayout(this);
+        row.setMotionEventSplittingEnabled(true);anchor(root,row,gravity,inset,dp(48));return row;
+    }
+    TextView badge(FrameLayout root,int gravity,int inset,int percent){
+        TextView t=new TextView(this);
+        t.setGravity(Gravity.CENTER);t.setMaxLines(2);t.setTextColor(Color.WHITE);
+        t.setTextSize(13);t.setBackground(pill(0xc012171c));t.setVisibility(View.GONE);
+        t.setMaxWidth(dp(getResources().getConfiguration().screenWidthDp*percent/100));
+        t.setPadding(dp(13),dp(8),dp(13),dp(8));anchor(root,t,gravity,inset,-2);return t;
+    }
+    Button control(LinearLayout row,String text,View.OnClickListener action){
         Button b=new Button(this);
-        b.setAllCaps(false);
-        b.setText(text);
-        b.setTextColor(MINT);
-        b.setTextSize(13);
+        b.setAllCaps(false);b.setText(text);b.setTextSize(13);b.setTextColor(Color.WHITE);
         b.setPadding(dp(3),0,dp(3),0);
-        b.setBackgroundColor(0xd5102431);
+        b.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x66ffffff),pill(0xd212171c),null));
         b.setOnClickListener(action);
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(82),-1);
-        lp.leftMargin=dp(2);
-        row.addView(b,lp);
-        return b;
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(Math.min(84,getResources().getConfiguration().screenWidthDp/8)),-1);
+        lp.leftMargin=dp(5);row.addView(b,lp);return b;
     }
     public void onPause() {
         active=false;
@@ -449,12 +483,17 @@ public class Home extends Activity {
         SharedPreferences prefs=getPreferences(MODE_PRIVATE);
         if(!allowed() && !prefs.getBoolean("asked",false)){
             prefs.edit().putBoolean("asked",true).apply();
-            new AlertDialog.Builder(this).setTitle("Папка openTD")
-                .setMessage("Для создания папок и поиска модов в корне внутреннего накопителя Android запрашивает доступ ко всем файлам. Менеджер сканирует только openTD. Без разрешения доступны встроенные карты и ручной импорт через настройки.")
-                .setNegativeButton("Позже",null).setPositiveButton("Открыть доступ",(a,b)->permission()).show();
+            launcher.begin("Папка openTD");
+            launcher.note("Доступ ко всем файлам","Для автопоиска в общей папке openTD Android требует широкое разрешение. Менеджер сканирует только openTD. Без разрешения доступны встроенные карты и ручной импорт.");
+            launcher.action("Открыть доступ",v->permission());
+            launcher.action("Позже",v->launcher.navigate(0));
         }
     }
-    public void onBackPressed() {if(board!=null) menu();else super.onBackPressed();}
+    public void onBackPressed() {
+        if(board!=null)menu();
+        else if(launcher!=null && (section!=0 || launcher.sub))launcher.navigate(launcher.sub?section:0);
+        else super.onBackPressed();
+    }
     protected void onDestroy() {
         if(board!=null) { board.removeCallbacks(clock);board=null;run(null,null,null,null,0); }
         worker.shutdownNow();
@@ -463,8 +502,18 @@ public class Home extends Activity {
     class Board extends GLSurfaceView implements GLSurfaceView.Renderer {
         int lastImpact,lastBroken;
         boolean inMotion;
-        final int[] frame=new int[12];
-        final float[] input=new float[17];
+        final int[] frame=new int[16];
+        final SharedPreferences prefs=getPreferences(MODE_PRIVATE);
+        final int resolution=prefs.getInt("resolution",0);
+        final boolean aim=prefs.getBoolean("aim",true),goals=prefs.getBoolean("objective",true),debug=prefs.getBoolean("stats",false);
+        int accent=MINT;
+        boolean reticle=true;
+        TextView stats,custom;
+        Button hit;
+        int windowFrames;
+        double sum,sum2;
+        long windowStart;
+        final float[] input=new float[19];
         final int slop=ViewConfiguration.get(Home.this).getScaledTouchSlop();
         final ScaleGestureDetector pinch;
         final View hud;
@@ -485,11 +534,17 @@ public class Home extends Activity {
                 protected void onDraw(Canvas c) {
                     if(!first)return;
                     float x=walk<0?getWidth()*.21f:stickX,y=walk<0?getHeight()*.73f:stickY;
-                    p.setColor(0x55ffffff);
+                    p.setColor(0x4212171c);p.setStyle(Paint.Style.FILL);
                     c.drawCircle(x,y,dp(43),p);
-                    p.setColor(MINT);
+                    p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(1));p.setColor(0x99ffffff);
+                    c.drawCircle(x,y,dp(43),p);
+                    p.setStyle(Paint.Style.FILL);p.setColor(accent);
                     c.drawCircle(x+strafe*dp(33),y-forward*dp(33),dp(13),p);
-                    c.drawCircle(getWidth()/2f,getHeight()/2f,dp(2),p);
+                    if(reticle){
+                        float cx=getWidth()/2f,cy=getHeight()/2f;
+                        p.setColor(0x99000000);c.drawCircle(cx,cy,dp(3),p);
+                        p.setColor(accent);c.drawCircle(cx,cy,dp(2),p);
+                    }
                 }
             };
             pinch=new ScaleGestureDetector(Home.this,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
@@ -501,7 +556,15 @@ public class Home extends Activity {
             pinch.setQuickScaleEnabled(false);
             setEGLContextClientVersion(3);
             setEGLConfigChooser(8,8,8,0,16,0);
+            input[17]=prefs.getBoolean("shadows",true)?1:0;
+            input[18]=prefs.getBoolean("debris",true)?1:0;
             setRenderer(this);
+        }
+        protected void onSizeChanged(int w,int h,int oldW,int oldH){
+            super.onSizeChanged(w,h,oldW,oldH);
+            if(w<=0 || h<=0)return;
+            float scale=resolution==0?Math.min(1f,810f/h):new float[]{1,.5f,.67f,.8f,1}[resolution];
+            getHolder().setFixedSize(Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)));
         }
         void use(float u,float v) {
             strike=SystemClock.uptimeMillis();
@@ -524,7 +587,7 @@ public class Home extends Activity {
         public void onSurfaceCreated(GL10 gl,EGLConfig config) {
             log("GPU enhanced="+enhanced+" "+GLES30.glGetString(GLES30.GL_RENDERER)+" "+GLES30.glGetString(GLES30.GL_VERSION));
             check(render(0,0,input,0,true));
-            sample=previous=SystemClock.elapsedRealtimeNanos();frames=0;
+            sample=previous=windowStart=SystemClock.elapsedRealtimeNanos();frames=windowFrames=0;sum=sum2=0;
         }
         public void onSurfaceChanged(GL10 gl,int w,int h){width=w;height=h;}
         public void onDrawFrame(GL10 gl) {
@@ -535,6 +598,17 @@ public class Home extends Activity {
             input[0]=yaw;input[1]=pitch;input[2]=zoom;input[3]=first?1:0;
             input[4]=forward;input[5]=strafe;input[6]=jump.getAndSet(false)?1:0;input[8]=low?1:0;input[9]=flash?1:0;input[7]=spawn.getAndSet(false)?1:0;
             check(render(width,height,input,(now-previous)*1e-9f,false));
+            if(debug){
+                double ms=(now-previous)/1e6;
+                sum+=ms;sum2+=ms*ms;windowFrames++;
+                if(now-windowStart>=500000000L){
+                    double mean=sum/windowFrames;
+                    double jitter=Math.sqrt(Math.max(0,sum2/windowFrames-mean*mean));
+                    String report=String.format(Locale.ROOT,"%.0f FPS   %d×%d\nКадр %.1f мс\nДжиттер %.1f мс",1000/mean,width,height,mean,jitter);
+                    runOnUiThread(()->{if(board==this){stats.setText(report);stats.setVisibility(View.VISIBLE);}});
+                    windowFrames=0;sum=sum2=0;windowStart=now;
+                }
+            }
             previous=now;frames++;
             if(now-sample>5000000000L) {
                 log("FPS="+Math.round(frames*1e9/(now-sample))+" "+width+"x"+height+" firstPerson="+first);

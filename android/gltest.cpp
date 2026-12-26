@@ -97,5 +97,12 @@ int main(int argc,char** argv) {
     c.eye=w.player*w.scale;
     gpu.draw(w,c,800,360);
     glFinish();
+    auto prev=gpu.shadowUpdates;
+    w.shadows=false;w.enhanced=false;
+    gpu.draw(w,c,480,216);
+    assert(gpu.shadowUpdates==prev);
+    w.shadows=true;w.enhanced=true;
+    gpu.draw(w,c,800,360);
+    assert(gpu.shadowUpdates==prev+1);
     assert(glGetError()==GL_NO_ERROR);
 }
