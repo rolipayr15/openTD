@@ -1,0 +1,26 @@
+name: Core
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test-and-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test on Linux
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie volume.cpp test.cpp -o check
+          ./check
+      - name: Build Android static library
+        run: |
+          bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$bin/aarch64-linux-android24-clang++" -std=c++17 -O2 -fPIC -c volume.cpp -o volume.o
+          "$bin/llvm-ar" rcs libopentd.a volume.o
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opentd-arm64-v8a-api24
+          path: |
+            libopentd.a
+            volume.hpp
+            volume.cpp
+            LICENSE
