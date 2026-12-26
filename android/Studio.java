@@ -78,9 +78,10 @@ final class Studio {
             for(int i=1;i<visibility.length;i++){
                 View view=root.getChildAt(i);visibility[i]=view.getVisibility();view.setVisibility(View.GONE);
             }
-            b.setRenderMode(android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY);
         }
-        b.state=1;b.requestRender();
+        b.state=1;
+        b.setRenderMode(android.opengl.GLSurfaceView.RENDERMODE_WHEN_DIRTY);
+        b.requestRender();
         modal("pause","Пауза");
         button(panel,"Продолжить",v->resume());
         button(panel,"В меню",v->leave());
@@ -124,6 +125,7 @@ final class Studio {
     void editor(){
         if(!ready){
             if(h.paint(6,0,0,null,colors)<0){toast("Не удалось создать копию сцены");return;}
+            if(colors[id]==0)for(int i=1;i<256;i++)if(colors[i]!=0){id=i;break;}
             ready=true;
         }
         b.state=2;b.setRenderMode(android.opengl.GLSurfaceView.RENDERMODE_CONTINUOUSLY);
@@ -156,8 +158,10 @@ final class Studio {
         button(panel,"К рисованию",v->editor());
         int cols=Math.max(1,Math.min(360,h.getResources().getConfiguration().screenWidthDp-60)/tile);
         LinearLayout row=null;
+        int count=0;
         for(int i=1;i<=255;i++){
-            if((i-1)%cols==0){row=new LinearLayout(h);panel.addView(row,-1,dp(tile));}
+            if(colors[i]==0)continue;
+            if(count++%cols==0){row=new LinearLayout(h);panel.addView(row,-1,dp(tile));}
             int n=i;
             TextView t=text(""+n,11);t.setBackground(h.pill(colors[i]|0xff000000));
             t.setTextColor(Color.red(colors[i])*3+Color.green(colors[i])*6+Color.blue(colors[i])>1460?Color.BLACK:Color.WHITE);
@@ -219,6 +223,7 @@ final class Studio {
             button(panel,"Назад",v->editor());return;
         }
         if(!file.isEmpty())panel.addView(text("Рабочий файл  ·  "+file,13));
+        if(!source.author.isEmpty())panel.addView(text("Основа  ·  "+source.name+" / "+source.author,12));
         EditText name=field("Название карты",title),by=field("Автор",author);
         button(panel,"Сохранить",v->{
             String a=name.getText().toString().trim(),who=by.getText().toString().trim();
@@ -246,7 +251,7 @@ final class Studio {
         h.worker.submit(()->{
             try{
                 byte[] vox=h.exportMap();
-                byte[] zip=MapStore.pack(name,by,source.name,vox,source.sceneLua);
+                byte[] zip=MapStore.pack(name,by,source.name+" / "+source.author,vox,source.sceneLua);
                 Home.Mod check=new Home.Mod(new ByteArrayInputStream(zip));
                 if(!name.equals(check.name) || !by.equals(check.author) || !java.util.Arrays.equals(check.vox,vox))
                     throw new IOException("Ошибка проверки копии");

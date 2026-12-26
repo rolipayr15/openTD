@@ -511,7 +511,17 @@ extern "C" JNIEXPORT jint JNICALL Java_org_opentd_beta_Home_paint(
         if(mode==6){
             if(!draft)draft=std::make_unique<Draft>(*model,world);
             jint palette[256]{};
-            for(int i=1;i<=255;i++)palette[i]=jint(draft->grid.color(i));
+            bool used[256]{};
+            for(auto id:draft->grid.dense())used[id]=true;
+            bool black=false;
+            for(int i=1;i<=255;i++){
+                unsigned color=draft->grid.color(i);
+                if((color&0xffffff)==0){
+                    if(black && !used[i])continue;
+                    black=true;
+                }
+                palette[i]=jint(color|0xff000000u);
+            }
             env->SetIntArrayRegion(colors,0,256,palette);
             return 1;
         }

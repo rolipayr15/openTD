@@ -13,9 +13,10 @@ struct Draft {
     Draft(const Volume& original,const World& live):grid(original){
         preview.scale=live.scale;
         std::copy_n(live.finish,256,preview.finish);
-        preview.sky=live.sky;preview.skyTime=live.skyTime;
-        preview.sun=live.sun;preview.ambient=live.ambient;preview.fog=live.fog;
-        preview.userSun=live.userSun;preview.userFog=live.userFog;preview.saturation=live.saturation;
+        // Consistent daylight for editing, including when paused at night.
+        preview.sky=0;
+        preview.sun=.94f;preview.ambient=1.18f;preview.fog=.055f;
+
         // Bake detached parts back onto the voxel lattice, with static cells taking priority.
         if(live.support.bodies.size()>1){
             int w=grid.width(),plane=w*grid.height(),n=int(grid.dense().size());

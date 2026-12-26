@@ -543,6 +543,7 @@ public class Home extends Activity {
         boolean moved,multi,failed;
         int walk=-1,look=-1,width,height,frames;
         long previous,sample;
+        double meanMs,jitterMs;
         Board() {
             super(Home.this);
             hud=new View(Home.this) {
@@ -646,13 +647,13 @@ public class Home extends Activity {
                     double jitter=Math.sqrt(Math.max(0,sum2/windowFrames-mean*mean));
                     String report=String.format(Locale.ROOT,"%.0f FPS   %d×%d\nКадр %.1f мс\nДжиттер %.1f мс",1000/mean,width,height,mean,jitter);
                     if(debug)runOnUiThread(()->{if(board==this && state==0 && debug){stats.setText(report);stats.setVisibility(View.VISIBLE);}});
-                    if(now-sample>2000000000L)log(String.format(Locale.ROOT,"frameMs=%.2f jitterMs=%.2f",mean,jitter));
+                    meanMs=mean;jitterMs=jitter;
                     windowFrames=0;sum=sum2=0;windowStart=now;
                 }
             }
             previous=now;frames++;
             if(now-sample>2000000000L) {
-                log("FPS="+Math.round(frames*1e9/(now-sample))+" "+width+"x"+height+" firstPerson="+first);
+                log("FPS="+Math.round(frames*1e9/(now-sample))+" "+width+"x"+height+" firstPerson="+first+String.format(Locale.ROOT," frameMs=%.2f jitterMs=%.2f",meanMs,jitterMs));
                 sample=now;frames=0;
             }
         }

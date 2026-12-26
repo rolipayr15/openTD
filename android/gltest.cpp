@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "gpu.hpp"
+#include "editor.hpp"
 #include <EGL/egl.h>
 #include <cassert>
 #include <fstream>
@@ -104,5 +105,17 @@ int main(int argc,char** argv) {
     w.shadows=true;w.enhanced=true;
     gpu.draw(w,c,800,360);
     assert(gpu.shadowUpdates==prev+1);
+    Draft draft(v,w);
+    auto view=draft.view(-.55f,.57f,2,0,0);
+    gpu.uploaded=0;
+    gpu.draw(draft.preview,view,800,360);
+    if(argc>1){
+        glReadPixels(0,0,800,360,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+        std::ofstream out(std::string(argv[1])+"draft.ppm",std::ios::binary);
+        out<<"P6\n800 360\n255\n";
+        for(int y=359;y>=0;y--)for(auto& p:pixels[y])out.write((char*)p,3);
+    }
+    assert(draft.brush(view,0,0,1,3,2)>0);
+    gpu.draw(draft.preview,view,800,360);
     assert(glGetError()==GL_NO_ERROR);
 }

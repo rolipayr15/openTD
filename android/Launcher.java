@@ -159,6 +159,7 @@ final class Launcher {
             for(int i=0;i<5;i++)note(TABS[i].replace('\n',' '),"openTD/"+Library.DIRS[i]);
             note("Формат","ZIP или папка с main.xml для сцены или main.lua для скрипта. Включённый скрипт действует во всех сценах. Поддержка Lua и XML частичная.");
             note("Управление","Слева движение, справа обзор. Коснитесь мира для удара или нажмите «Удар» по прицелу. Удерживайте присед. Кнопка ••• открывает свет, время суток, камеру и сброс.");
+            note("Редактор карты","Пауза → Редактор карты. Нажмите на грань для мазка. Вращение, сдвиг и рисование переключаются внизу, масштаб меняется двумя пальцами. Сохранение создаёт ZIP в openTD/maps. При совпадении названия можно заменить рабочую копию или создать следующую с номером.");
             note("Lua HUD","UiSetAccent(r,g,b)  ·  UiShowCrosshair(true)  ·  UiShowObjective(true)  ·  UiSetLabel(\"Текст\")");
             break;
         case 4:
@@ -339,7 +340,13 @@ final class Launcher {
                 row.setPadding(dp(7),dp(4),dp(5),dp(4));
 
                 cell.addView(row,-1,-2);
-                TextView title=text(item.name+"  /  Автор: "+item.author,.021f);
+                String display=item.name;
+                if(item.path.startsWith("openTD/maps/")){
+                    String[] parts=item.path.split("/");
+                    if(parts.length==4 && parts[2].endsWith(".zip") && !parts[2].equals(display+".zip"))
+                        display+="  ·  "+parts[2];
+                }
+                TextView title=text(display+"  /  Автор: "+item.author,.021f);
                 title.setGravity(Gravity.CENTER_VERTICAL);
                 title.setOnClickListener(v->details(item));
                 row.addView(title,new LinearLayout.LayoutParams(0,-1,1));
