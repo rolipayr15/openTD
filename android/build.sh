@@ -17,12 +17,9 @@ gcc -O2 -c "${files[@]}"
 g++ -std=c++17 -I"$src" -DHOST engine.cpp ../volume.cpp *.o -o test-engine
 ./test-engine
 "$bin/aarch64-linux-android24-clang" -O2 -fPIC -c "${files[@]}"
-"$bin/aarch64-linux-android24-clang++" -std=c++17 -I"$src" -static-libstdc++ -shared -O2 -fPIC -Wl,-z,max-page-size=16384 engine.cpp ../volume.cpp *.o -o lib/arm64-v8a/libopentd.so
+"$bin/aarch64-linux-android24-clang++" -std=c++17 -I"$src" -static-libstdc++ -shared -O2 -fPIC -Wl,-z,max-page-size=16384 engine.cpp ../volume.cpp *.o -lGLESv3 -o lib/arm64-v8a/libopentd.so
 javac --release 8 -classpath "$sdk" -d classes Home.java
 "$tools/d8" --min-api 24 --lib "$sdk" --output . classes/org/opentd/beta/*.class
 "$tools/aapt" package -f -M AndroidManifest.xml -I "$sdk" -A assets -F base.apk
 zip -q base.apk classes.dex lib/arm64-v8a/libopentd.so
 "$tools/zipalign" -f 4 base.apk aligned.apk
-keytool -genkeypair -alias beta -keyalg RSA -keystore beta.jks -storepass android -keypass android -dname CN=openTD -validity 3650
-"$tools/apksigner" sign --ks beta.jks --ks-pass pass:android --out openTD-beta.apk aligned.apk
-"$tools/apksigner" verify --verbose openTD-beta.apk

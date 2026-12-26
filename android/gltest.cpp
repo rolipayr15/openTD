@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "gpu.hpp"
+#include <EGL/egl.h>
+#include <cassert>
+#include <fstream>
+#include <iostream>
+using namespace view3d;
+int main() {
+    auto display=eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    assert(eglInitialize(display,nullptr,nullptr));
+    EGLConfig cfg;
+    EGLint count;
+    EGLint attrs[]={EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES3_BIT,
+        EGL_DEPTH_SIZE,16,EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_NONE};
+    assert(eglChooseConfig(display,attrs,&cfg,1,&count)&&count);
+    EGLint context[]={EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};
+    EGLint size[]={EGL_WIDTH,360,EGL_HEIGHT,460,EGL_NONE};
+    auto surface=eglCreatePbufferSurface(display,cfg,size);
+    auto ctx=eglCreateContext(display,cfg,EGL_NO_CONTEXT,context);
+    assert(eglMakeCurrent(display,surface,surface,ctx));
+    std::cerr<<glGetString(GL_RENDERER)<<std::endl;
+    Gpu gpu;
+    gpu.init();
+    std::ifstream s("beacon.vox",std::ios::binary);
+    auto v=Volume::load(opentd::Bytes(std::istreambuf_iterator<char>(s),{}));
+    Camera c(v,-.65,.35,1.87);
+    World w;
+    w.spawn(v);w.rebuild(v);
+    gpu.draw(w,c,360,460);
+    unsigned char pixels[460][360][4];
+    glReadPixels(0,0,360,460,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    assert(pixels[230][180][0]!=pixels[0][0][0]);
+    std::cout<<"P6\n360 460\n255\n";
+    for(int y=459;y>=0;y--)for(auto& p:pixels[y]) std::cout.write((char*)p,3);
+    Hit hit=trace(v,c.eye,c.forward);
+    assert(hit.id && v.erase(hit.cell[0],hit.cell[1],hit.cell[2]));
+    w.shatter(v,hit);w.rebuild(v);
+    for(int i=0;i<30;i++) {
+        w.advance(v,.016,{1,0,0});
+        gpu.draw(w,c,360,460);
+    }
+    assert(w.pieces.size()==8);
+    c.eye=w.player;
+    gpu.draw(w,c,360,460);
+    glFinish();
+    assert(glGetError()==GL_NO_ERROR);
+}

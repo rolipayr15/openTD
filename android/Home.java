@@ -10,7 +10,10 @@ import android.view.*;
 import android.widget.*;
 import java.io.*;
 import java.util.*;
-import java.util.concurrent.*;
+import android.opengl.GLSurfaceView;
+import android.opengl.GLES30;
+import javax.microedition.khronos.opengles.GL10;
+import javax.microedition.khronos.egl.EGLConfig;
 import java.util.zip.*;
 import org.xmlpull.v1.XmlPullParser;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -18,8 +21,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public class Home extends Activity {
     static { System.loadLibrary("opentd"); }
     native byte[] run(byte[] vox, byte[] lua, int[] frame, float[] touch, double dt);
-    native void render(int[] pixels,int w,int h,float yaw,float pitch,float zoom,boolean quality);
-    final ExecutorService worker=Executors.newSingleThreadExecutor();
+    native String render(int w,int h,float[] input,float dt,boolean init);
     static final int BG=0xff101923, MINT=0xff73ebc2, SOFT=0xffb5c8dc;
     LinearLayout page;
     TextView status;
@@ -29,7 +31,7 @@ public class Home extends Activity {
     long last;
 
     int dp(int v) { return Math.round(v*getResources().getDisplayMetrics().density); }
-    void log(String s) {
+    synchronized void log(String s) {
         if(journal.length()>131072) journal.delete();
         try(FileWriter out=new FileWriter(journal,true)) {
             out.write(new Date()+" "+s.replace('\n',' ')+"\n");
@@ -38,7 +40,7 @@ public class Home extends Activity {
     public void onCreate(Bundle b) {
         super.onCreate(b);
         journal=new File(getFilesDir(),"beta.log");
-        log("openTD 0.2 beta / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
+        log("openTD 0.3.0-beta.1 / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
         menu();
     }
     void layout(boolean scroll) {
@@ -69,11 +71,11 @@ public class Home extends Activity {
         lp.topMargin=dp(8); page.addView(b,lp);
     }
     void menu() {
-        if(board!=null) board.removeCallbacks(clock);
+        if(board!=null) { board.removeCallbacks(clock); board.onPause(); }
         board=null;
         run(null,null,null,null,0);
         layout(true);
-        label("openTD   /   BETA 02   /   3D",15,MINT);
+        label("openTD   /   BETA 03   /   GLES 3",15,MINT);
         label("Мои сценарии",30,Color.WHITE);
         button("＋  Импорт ZIP",v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),1));
@@ -188,8 +190,27 @@ public class Home extends Activity {
             status=label("",16,Color.WHITE);
             status.setMaxLines(2);
             board=new Board();
-            page.addView(board,new LinearLayout.LayoutParams(-1,0,1));
-            label("Жест — поворот   •   Щипок — зум   •   Тап — убрать",12,SOFT);
+            FrameLayout viewport=new FrameLayout(this);
+            viewport.addView(board);
+            viewport.addView(board.hud);
+            page.addView(viewport,new LinearLayout.LayoutParams(-1,0,1));
+            TextView hint=label("Вращай • Щипок меняет масштаб • Тап разбивает",12,SOFT);
+            LinearLayout controls=new LinearLayout(this);
+            page.addView(controls);
+            Button mode=new Button(this);
+            mode.setAllCaps(false);
+            mode.setText("От первого лица");
+            controls.addView(mode,new LinearLayout.LayoutParams(0,-2,2));
+            Button up=lift(controls,"↑",1),down=lift(controls,"↓",-1);
+            mode.setOnClickListener(v->{
+                board.first=!board.first;
+                board.reset();
+                mode.setText(board.first?"Орбита":"От первого лица");
+                hint.setText(board.first?"Слева ход • Справа обзор • Тап разбивает":"Вращай • Щипок меняет масштаб • Тап разбивает");
+                up.setVisibility(board.first?View.VISIBLE:View.GONE);
+                down.setVisibility(up.getVisibility());
+                log("firstPerson="+board.first);
+            });
             button("←  К модам",v->menu());
             last=SystemClock.uptimeMillis();
             step(m,null);
@@ -207,7 +228,7 @@ public class Home extends Activity {
         if(!text.contentEquals(status.getText())) status.setText(text);
         if(m!=null || touch!=null) {
             log("scene "+board.frame[0]+"x"+board.frame[1]+"x"+board.frame[2]+" removed="+board.frame[3]);
-            board.requestFrame(true);
+
         }
     }
     final Runnable clock=new Runnable() {
@@ -217,103 +238,137 @@ public class Home extends Activity {
             if(board!=null) board.postDelayed(this,100);
         }
     };
-    public void onPause() {active=false;if(board!=null)board.removeCallbacks(clock);super.onPause();}
-    public void onResume() {super.onResume();active=true;if(board!=null)board.post(clock);}
+    Button lift(LinearLayout row,String text,float speed) {
+        Button b=new Button(this);
+        b.setText(text);
+        row.addView(b,new LinearLayout.LayoutParams(0,-2,1));
+        b.setVisibility(View.GONE);
+        b.setOnTouchListener((v,e)->{
+            if(board!=null) board.vertical=e.getActionMasked()==MotionEvent.ACTION_DOWN ||
+                e.getActionMasked()==MotionEvent.ACTION_MOVE?speed:0;
+            return true;
+        });
+        return b;
+    }
+    public void onPause() {
+        active=false;
+        if(board!=null) { board.removeCallbacks(clock);board.releaseInput();board.onPause(); }
+        super.onPause();
+    }
+    public void onResume() {
+        super.onResume();active=true;
+        if(board!=null) {board.onResume();board.post(clock);}
+    }
     public void onBackPressed() {if(board!=null) menu();else super.onBackPressed();}
-    protected void onDestroy() {if(board!=null)run(null,null,null,null,0);worker.shutdown();super.onDestroy();}
-    class Board extends View {
+    protected void onDestroy() {
+        if(board!=null) { board.removeCallbacks(clock);board=null;run(null,null,null,null,0); }
+        super.onDestroy();
+    }
+    class Board extends GLSurfaceView implements GLSurfaceView.Renderer {
         final int[] frame=new int[4];
-        final Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG);
+        final float[] input=new float[8];
         final int slop=ViewConfiguration.get(Home.this).getScaledTouchSlop();
         final ScaleGestureDetector pinch;
-        Bitmap image;
-        float yaw=-.65f,pitch=.35f,zoom=1.87f,downX,downY,baseYaw,basePitch;
-        boolean moved,multi,busy,pending,quality,reported;
-        int detail=300;
+        final View hud;
+        volatile float yaw=-.65f,pitch=.35f,zoom=1.87f,forward,strafe,vertical;
+        volatile boolean first;
+        final java.util.concurrent.atomic.AtomicBoolean spawn=new java.util.concurrent.atomic.AtomicBoolean();
+        float downX,downY,baseYaw,basePitch,stickX,stickY;
+        boolean moved,multi,failed;
+        int walk=-1,look=-1,width,height,frames;
+        long previous,sample;
         Board() {
             super(Home.this);
+            hud=new View(Home.this) {
+                final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+                protected void onDraw(Canvas c) {
+                    if(!first)return;
+                    float x=walk<0?getWidth()*.21f:stickX,y=walk<0?getHeight()*.73f:stickY;
+                    p.setColor(0x55ffffff);
+                    c.drawCircle(x,y,dp(43),p);
+                    p.setColor(MINT);
+                    c.drawCircle(x+strafe*dp(33),y-forward*dp(33),dp(13),p);
+                    c.drawCircle(getWidth()/2f,getHeight()/2f,dp(2),p);
+                }
+            };
             pinch=new ScaleGestureDetector(Home.this,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
                 public boolean onScale(ScaleGestureDetector d) {
                     zoom=Math.max(.55f,Math.min(6f,zoom*d.getScaleFactor()));
-                    requestFrame(false);
                     return true;
                 }
             });
             pinch.setQuickScaleEnabled(false);
+            setEGLContextClientVersion(3);
+            setEGLConfigChooser(8,8,8,0,16,0);
+            setRenderer(this);
+        }
+        void releaseInput() {
+            walk=look=-1; forward=strafe=vertical=0;hud.invalidate();
         }
         void reset() {
-            yaw=-.65f; pitch=.35f; zoom=1.87f;
-            requestFrame(true);
+            releaseInput();
+            yaw=first?0:-.65f;pitch=first?-.15f:.35f;zoom=1.87f;
+            spawn.set(true);
         }
-        protected void onSizeChanged(int w,int h,int oldW,int oldH) {
-            requestFrame(true);
+        void check(String err) {
+            if(err==null)return;
+            failed=true;
+            runOnUiThread(()->{if(board==this){menu();error(new IOException(err));}});
         }
-        // Coalesce motion events. Keep only the most recent pending view.
-        void requestFrame(boolean full) {
-            if(board!=this || getWidth()==0 || getHeight()==0 || worker.isShutdown()) return;
-            if(busy) {pending=true;quality=full;return;}
-            busy=true;
-            float factor=Math.min(1f,(full?740f:detail)/Math.max(getWidth(),getHeight()));
-            int w=Math.max(1,Math.round(getWidth()*factor));
-            int h=Math.max(1,Math.round(getHeight()*factor));
-            float a=yaw,b=pitch,s=zoom;
-            worker.execute(()->{
-                long start=SystemClock.elapsedRealtime();
-                int[] pixels=new int[w*h];
-                render(pixels,w,h,a,b,s,full);
-                Bitmap result=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888);
-                long elapsed=SystemClock.elapsedRealtime()-start;
-                runOnUiThread(()->{
-                    busy=false;
-                    if(board!=this || worker.isShutdown()) return;
-                    if(!full) detail=Math.max(160,Math.min(420,detail+(elapsed>32?-32:elapsed<17?16:0)));
-                    if(!pending || !full) {
-                        image=result;
-                        invalidate();
-                    }
-                    if(full && !reported) {
-                        log("3D CPU "+w+"x"+h+" first frame ms="+elapsed);
-                        reported=true;
-                    }
-                    if(pending) {pending=false;requestFrame(quality);}
-                });
-            });
+        public void onSurfaceCreated(GL10 gl,EGLConfig config) {
+            log("GPU "+GLES30.glGetString(GLES30.GL_RENDERER)+" "+GLES30.glGetString(GLES30.GL_VERSION));
+            check(render(0,0,input,0,true));
+            sample=previous=SystemClock.elapsedRealtimeNanos();frames=0;
         }
-        protected void onDraw(Canvas c) {
-            if(image!=null) c.drawBitmap(image,null,new Rect(0,0,getWidth(),getHeight()),paint);
+        public void onSurfaceChanged(GL10 gl,int w,int h){width=w;height=h;}
+        public void onDrawFrame(GL10 gl) {
+            if(failed)return;
+            long now=SystemClock.elapsedRealtimeNanos();
+            input[0]=yaw;input[1]=pitch;input[2]=zoom;input[3]=first?1:0;
+            input[4]=forward;input[5]=strafe;input[6]=vertical;input[7]=spawn.getAndSet(false)?1:0;
+            check(render(width,height,input,(now-previous)*1e-9f,false));
+            previous=now;frames++;
+            if(now-sample>5000000000L) {
+                log("FPS="+Math.round(frames*1e9/(now-sample))+" "+width+"x"+height+" firstPerson="+first);
+                sample=now;frames=0;
+            }
         }
         public boolean onTouchEvent(MotionEvent e) {
-            pinch.onTouchEvent(e);
-            float x=e.getX(),y=e.getY();
-            float size=Math.max(1,Math.min(getWidth(),getHeight()));
-            switch(e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    downX=x;downY=y;baseYaw=yaw;basePitch=pitch;
-                    moved=multi=false;
-                    break;
-                case MotionEvent.ACTION_POINTER_DOWN:
-                    multi=true;
-                    break;
-                case MotionEvent.ACTION_MOVE:
-                    if(multi) break;
-                    if(Math.hypot(x-downX,y-downY)>slop) moved=true;
+            if(!first) pinch.onTouchEvent(e);
+            int action=e.getActionMasked(),k=e.getActionIndex(),id=e.getPointerId(k);
+            float x=e.getX(k),y=e.getY(k),size=Math.max(1,Math.min(getWidth(),getHeight()));
+            if(action==MotionEvent.ACTION_CANCEL) {releaseInput();return true;}
+            if(action==MotionEvent.ACTION_DOWN) multi=false;
+            if(action==MotionEvent.ACTION_DOWN || action==MotionEvent.ACTION_POINTER_DOWN) {
+                if(first && x<getWidth()*.4f && walk<0) {
+                    walk=id;stickX=x;stickY=y;hud.invalidate();
+                } else if(look<0) {
+                    look=id;downX=x;downY=y;baseYaw=yaw;basePitch=pitch;moved=false;
+                } else multi=true;
+            } else if(action==MotionEvent.ACTION_MOVE) {
+                int i=e.findPointerIndex(walk);
+                if(i>=0) {
+                    float dx=e.getX(i)-stickX,dy=stickY-e.getY(i);
+                    float len=Math.max(dp(38),(float)Math.hypot(dx,dy));
+                    strafe=dx/len;forward=dy/len;hud.invalidate();
+                }
+                i=e.findPointerIndex(look);
+                if(i>=0 && !multi) {
+                    float dx=e.getX(i)-downX,dy=e.getY(i)-downY;
+                    if(Math.hypot(dx,dy)>slop)moved=true;
                     if(moved) {
-                        yaw=baseYaw-(x-downX)*4/size;
-                        pitch=Math.max(-1.56f,Math.min(1.56f,basePitch+(y-downY)*3/size));
-                        requestFrame(false);
+                        yaw=baseYaw-dx*(first?2.4f:4f)/size;
+                        pitch=Math.max(-1.56f,Math.min(1.56f,basePitch+dy*(first?2.2f:3f)/size));
                     }
-                    break;
-                case MotionEvent.ACTION_UP:
-                    if(!multi && !moved && image!=null && Math.hypot(x-downX,y-downY)<=slop) {
-                        step(null,new float[]{yaw,pitch,zoom,(2*x-getWidth())/size,(getHeight()-2*y)/size});
-                        break;
+                }
+            } else if(action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_POINTER_UP) {
+                if(id==walk) {walk=-1;forward=strafe=0;hud.invalidate();}
+                if(id==look) {
+                    look=-1;
+                    if(!multi && !moved && Math.hypot(x-downX,y-downY)<=slop) {
+                        step(null,new float[]{yaw,pitch,zoom,(2*x-getWidth())/size,(getHeight()-2*y)/size,first?1:0});
                     }
-                    log("camera yaw="+yaw+" pitch="+pitch+" zoom="+zoom+" preview="+detail);
-                    requestFrame(true);
-                    break;
-                case MotionEvent.ACTION_CANCEL:
-                    requestFrame(true);
-                    break;
+                }
             }
             return true;
         }

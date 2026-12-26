@@ -24,11 +24,11 @@ jobs:
             volume.hpp
             volume.cpp
             LICENSE
-      - name: Build and verify beta
+      - name: Build unsigned Android candidate
         run: bash android/build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: openTD-beta
+          name: unsigned-candidate
           path: |
-            android/openTD-beta.apk
+            android/aligned.apk
             android/beacon.zip
