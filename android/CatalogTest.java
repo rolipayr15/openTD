@@ -22,6 +22,24 @@ public class CatalogTest {
         java.nio.file.Files.createSymbolicLink(disk.resolve("openTD/other/link"),folder);
         Library.scan(disk.toFile(),v);
         assert v.ok.equals("12") && v.bad.equals("04");
+        MapStore store=new MapStore(disk.toFile());
+        String title="Мост";
+        byte[] zip=MapStore.pack(title,"Иван","Виадук",new byte[20],"x=1".getBytes(UTF_8));
+        File original=store.target(title,"","",false);
+        store.write(original,zip,false,0,0);
+        assert MapStore.editable(original);
+        File branch=store.target(title,title,original.getName(),true);
+        assert branch.getName().equals("Мост (1).zip");
+        store.write(branch,zip,false,0,0);
+        assert store.target(title,title,branch.getName(),false).equals(branch);
+        assert store.target(title,title,branch.getName(),true).getName().equals("Мост (2).zip");
+        byte[] newer=MapStore.pack(title,"Юлия","Виадук",new byte[20],new byte[0]);
+        try{store.write(branch,newer,false,0,0);throw new AssertionError();}catch(IOException ok){}
+        store.write(branch,newer,true,branch.lastModified(),branch.length());
+        assert java.util.Arrays.equals(zip,java.nio.file.Files.readAllBytes(original.toPath()));
+        assert java.util.Arrays.equals(newer,java.nio.file.Files.readAllBytes(branch.toPath()));
+        assert new String(Library.open(branch).load("info.txt",16384),UTF_8).contains("Юлия");
+        try{store.target("../bad","","",false);throw new AssertionError();}catch(IOException ok){}
         Catalog c=new Catalog();
         c.add("Game.exe",()->{throw new AssertionError();});
         c.add("mods/A/MAIN.XML",file(""));

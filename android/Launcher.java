@@ -56,10 +56,10 @@ final class Launcher {
         LinearLayout nav=column();
         nav.setPadding(dp(9),0,dp(9),dp(8));
         side.addView(nav,new LinearLayout.LayoutParams(-1,0,76));
-        for(int i=0;i<5;i++){
+        for(int i=0;i<sections.length;i++){
             int n=i;
             TextView link=links[i]=text(sections[i],.018f);
-            link.setOnClickListener(v->navigate(n));
+            link.setOnClickListener(v->{if(n==5)h.finishAndRemoveTask();else navigate(n);});
             LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(-1,0,1);
             size.setMargins(0,dp(3),0,dp(3));nav.addView(link,size);
         }
@@ -129,8 +129,8 @@ final class Launcher {
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         return t;
     }
-    final String[] sections={"Главная","Мультиплеер","Настройки","Документация","О OpenTD"};
-    final TextView[] links=new TextView[5];
+    final String[] sections={"Главная","Мультиплеер","Настройки","Документация","О OpenTD","Выход"};
+    final TextView[] links=new TextView[sections.length];
     FrameLayout right;
     LinearLayout body,content;
     ScrollView scroll;
@@ -162,7 +162,7 @@ final class Launcher {
             note("Lua HUD","UiSetAccent(r,g,b)  ·  UiShowCrosshair(true)  ·  UiShowObjective(true)  ·  UiSetLabel(\"Текст\")");
             break;
         case 4:
-            note("OpenTD   /   0.9.0 Beta 1","Независимый воксельный движок для Android.\nGPL-3.0-only   ·   OpenGL ES 3   ·   ARM64\n\nПроект не связан с Tuxedo Labs.");
+            note("OpenTD   /   0.10.0 Beta 1","Независимый воксельный движок для Android.\nGPL-3.0-only   ·   OpenGL ES 3   ·   ARM64\n\nПроект не связан с Tuxedo Labs.");
             action("Исходный код и лицензии  ↗",v->{
                 try{h.startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://github.com/rolipayr15/openTD")));}
                 catch(ActivityNotFoundException e){h.error(e);}
@@ -398,7 +398,9 @@ final class Launcher {
                 for(String id:active)for(Item add:items)if(!add.scene && id.equals(add.id)){
                     scripts.write(0);scripts.write(add.loader.load().lua);h.log("addon "+add.name);
                 }
+                m.sceneLua=m.lua;
                 m.lua=scripts.toByteArray();
+                m.sourcePath=item.path;
                 h.runOnUiThread(()->{
                     if(h.launcher==this && h.active && !h.isDestroyed())h.play(m,item.id);
                 });

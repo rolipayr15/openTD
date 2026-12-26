@@ -1,6 +1,6 @@
 #include <cstring>
 // SPDX-License-Identifier: GPL-3.0-only
-#include "world.hpp"
+#include "editor.hpp"
 #include <mutex>
 using namespace view3d;
 #include <cstdlib>
@@ -14,6 +14,7 @@ extern "C" {
 using namespace opentd;
 static std::unique_ptr<Volume> model;
 static World world;
+static std::unique_ptr<Draft> draft;
 static std::mutex guard;
 static Camera camera(float yaw,float pitch,float zoom,bool first) {
     Camera c(*model,yaw,pitch,first?1.24f:zoom);
@@ -116,6 +117,7 @@ static void call(const char* name, double dt=-1) {
     }
 }
 static void stop() {
+    draft.reset();
     if (vm) lua_close(vm);
     vm=nullptr;
     model.reset();
@@ -335,6 +337,23 @@ int main() {
     draw(*model,{*model,0,.4f,1.85f},101,101,true,pixels);
     assert(pixels[0]!=pixels[5100]);
     assert(removed==12 && objective.find("выполнено")!=std::string::npos);
+    {
+        auto initial=model->dense();
+        Draft paint(*model,world);
+        auto c=paint.view(0,1.56f,2,0,0);
+        int color=paint.brush(c,0,0,3,1,0);
+        assert(color>0);
+        int alt=color==1?2:1;
+        assert(paint.brush(c,0,0,1,alt,0)==1);
+        assert(paint.brush(c,0,0,3,1,0)==alt);
+        assert(paint.history(false) && paint.grid.dense()==initial);
+        assert(paint.history(true));
+        assert(paint.brush(c,0,0,2,1,1)>0);
+        assert(paint.brush(c,0,0,0,alt,1)>0);
+        auto saved=Volume::load(paint.encode(world));
+        assert(saved.dense()==paint.grid.dense() && model->dense()==initial);
+        for(int i=1;i<=255;i++)assert(saved.color(i)==paint.grid.color(i));
+    }
     auto bridge=read("bridge.vox"), task=read("main.lua");
     start(bridge,std::string(task.begin(),task.end()));
     for(int i=0;i<200;i++) world.advance(*model,.02,{1,0,0});
@@ -350,6 +369,11 @@ int main() {
     assert(world.scale==4 && world.playerSize==1.5f && world.customStart && world.finish[38]==2);
     for(int i=0;i<120;i++) world.advance(*model,1.f/60,{});
     assert(!world.support.active() && !world.support.broken);
+    {
+        Draft paint(*model,world);
+        auto check=Volume::load(paint.encode(world));
+        assert(check.dense()==paint.grid.dense());
+    }
     for(float y:{41.5f,113.5f}) {
         auto aimPoint=V{80.1f,y,16.5f};
         assert(trace(*model,aim.eye,aimPoint+aim.eye*(-1)).id==11);
@@ -479,18 +503,58 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_org_opentd_beta_Home_run(
         return output(env,std::string(1,'\0')+e.what());
     }
 }
+extern "C" JNIEXPORT jint JNICALL Java_org_opentd_beta_Home_paint(
+    JNIEnv* env,jobject,jint mode,jint id,jint radius,jfloatArray pose,jintArray colors){
+    std::lock_guard<std::mutex> lock(guard);
+    try{
+        if(!model)return -1;
+        if(mode==6){
+            if(!draft)draft=std::make_unique<Draft>(*model,world);
+            jint palette[256]{};
+            for(int i=1;i<=255;i++)palette[i]=jint(draft->grid.color(i));
+            env->SetIntArrayRegion(colors,0,256,palette);
+            return 1;
+        }
+        if(!draft)return -1;
+        if(mode==4 || mode==5)return draft->history(mode==5);
+        float a[7];env->GetFloatArrayRegion(pose,0,7,a);
+        return draft->brush(draft->view(a[0],a[1],a[2],a[3],a[4]),a[5],a[6],mode,id,radius);
+    }catch(const std::exception&){return -1;}
+}
+extern "C" JNIEXPORT jbyteArray JNICALL Java_org_opentd_beta_Home_exportMap(JNIEnv* env,jobject){
+    std::lock_guard<std::mutex> lock(guard);
+    try{
+        if(!draft)throw std::runtime_error("No draft");
+        auto data=draft->encode(world);
+        auto bytes=env->NewByteArray(data.size());
+        if(bytes)env->SetByteArrayRegion(bytes,0,data.size(),reinterpret_cast<const jbyte*>(data.data()));
+        return bytes;
+    }catch(const std::exception& e){
+        env->ThrowNew(env->FindClass("java/io/IOException"),e.what());
+        return nullptr;
+    }
+}
 extern "C" JNIEXPORT jstring JNICALL Java_org_opentd_beta_Home_render(
     JNIEnv* env,jobject,jint w,jint h,jfloatArray input,jfloat dt,jboolean init) {
     std::lock_guard<std::mutex> lock(guard);
     try {
         if(init) { gpu.init(); return nullptr; }
         if(!model || !w || !h) return nullptr;
-        float a[19];
-        env->GetFloatArrayRegion(input,0,19,a);
+        float a[22];
+        env->GetFloatArrayRegion(input,0,22,a);
+        static thread_local bool wasEditor=false;
+        bool edit=a[19]==2 && draft;
+        if(wasEditor!=edit){gpu.uploaded=0;gpu.lastDay=-1;wasEditor=edit;}
+        if(edit){
+            auto& view=draft->preview;
+            view.shadows=a[17]!=0;view.enhanced=a[13]!=0;
+            gpu.draw(view,draft->view(a[0],a[1],a[2],a[20],a[21]),w,h,0);
+            return nullptr;
+        }
         world.shadows=a[17]!=0;
         world.debris=a[18]!=0;
         world.userSun=a[14];world.userFog=a[15];world.userGravity=a[16];
-        if(a[7]) world.spawn(*model);
+        if(!a[19] && a[7]) world.spawn(*model);
         bool first=a[3]!=0;
         V motion{};
         if(first) {
@@ -501,9 +565,9 @@ extern "C" JNIEXPORT jstring JNICALL Java_org_opentd_beta_Home_render(
         world.tool=first?int(a[10]):-1; world.swing=a[11];
         world.sky=int(a[12]);
         world.enhanced=a[13]!=0;
-        world.advance(*model,dt,motion,first && a[8]!=0);
+        if(!a[19])world.advance(*model,dt,motion,first && a[8]!=0);
         static float time=0;
-        time+=std::min(dt,.08f);
+        if(!a[19])time+=std::min(dt,.08f);
         gpu.draw(world,camera(a[0],a[1],a[2],first),w,h,time);
         return nullptr;
     } catch (const std::exception& e) {return env->NewStringUTF(e.what());}

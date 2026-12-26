@@ -5,7 +5,7 @@ bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 tools="$ANDROID_HOME/build-tools/35.0.0"
 sdk="$ANDROID_HOME/platforms/android-35/android.jar"
 mkdir -p lib/arm64-v8a classes assets
-javac --release 8 -d checks Catalog.java Library.java CatalogTest.java
+javac --release 8 -d checks Catalog.java Library.java MapStore.java CatalogTest.java
 java -ea -cp checks org.opentd.beta.CatalogTest
 python3 demo.py
 unzip -o beacon.zip beacon.vox
@@ -23,7 +23,7 @@ g++ -std=c++17 -I"$src" -DHOST engine.cpp ../volume.cpp *.o -o test-engine
 ./test-engine
 "$bin/aarch64-linux-android24-clang" -O2 -fPIC -c "${files[@]}"
 "$bin/aarch64-linux-android24-clang++" -std=c++17 -I"$src" -static-libstdc++ -shared -O2 -fPIC -Wl,-z,max-page-size=16384 engine.cpp ../volume.cpp *.o -lGLESv3 -o lib/arm64-v8a/libopentd.so
-javac --release 8 -classpath "$sdk" -d classes Catalog.java Library.java Launcher.java Home.java
+javac --release 8 -classpath "$sdk" -d classes Catalog.java Library.java MapStore.java Studio.java Launcher.java Home.java
 "$tools/d8" --min-api 24 --lib "$sdk" --output . classes/org/opentd/beta/*.class
 "$tools/aapt" package -f -M AndroidManifest.xml -I "$sdk" -A assets -F base.apk
 zip -q base.apk classes.dex lib/arm64-v8a/libopentd.so

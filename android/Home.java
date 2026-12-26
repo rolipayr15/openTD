@@ -22,6 +22,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 public class Home extends Activity {
     static { System.loadLibrary("opentd"); }
+    native int paint(int mode,int id,int radius,float[] pose,int[] palette);
+    native byte[] exportMap() throws IOException;
     native byte[] run(byte[] vox, byte[] lua, int[] frame, float[] touch, double dt);
     native String render(int w,int h,float[] input,float dt,boolean init);
     static final int MINT=0xff73ebc2;
@@ -33,7 +35,8 @@ public class Home extends Activity {
     TextView status;
     Board board;
     File journal;
-    boolean active, enhanced;
+    boolean active;
+    volatile boolean enhanced;
     long last;
 
     int dp(int v) { return Math.round(v*getResources().getDisplayMetrics().density); }
@@ -48,7 +51,7 @@ public class Home extends Activity {
         enhanced=getPreferences(MODE_PRIVATE).getBoolean("enhanced",true);
         status=new TextView(this);
         journal=new File(getFilesDir(),"beta.log");
-        log("openTD 0.9.0-beta.1 / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
+        log("openTD 0.10.0-beta.1 / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
         section=b==null?0:b.getInt("section",0);
         category=b==null?0:b.getInt("tab",0);
     }
@@ -77,6 +80,7 @@ public class Home extends Activity {
     public void onRequestPermissionsResult(int code,String[] names,int[] results){
         super.onRequestPermissionsResult(code,names,results);
         if(code==8 && board==null)refresh();
+        else if(code==8 && board.studio.screen.equals("save"))board.studio.saveForm();
     }
     void refresh(){
         if(indexing!=null)indexing.cancel(true);
@@ -231,7 +235,9 @@ public class Home extends Activity {
         log("ZIP imported "+zip.length);
     }
     static class Mod {
-        String name,author,desc;
+        String name,author,desc,sourcePath;
+        boolean edited;
+        byte[] sceneLua;
         byte[] info,vox,lua=new byte[0];
         static String field(Properties p,String key,String fallback) {
             String s=p.getProperty(key,fallback);
@@ -247,6 +253,7 @@ public class Home extends Activity {
                 info=files.load(base+"info.txt",16384);
                 p.load(new StringReader(new String(info,UTF_8)));
             }
+            edited="openTD".equals(p.getProperty("editor"));
             name=field(p,"name",fallback);
             author=field(p,"author","Автор неизвестен");
             desc=field(p,"description","Без описания");
@@ -339,7 +346,7 @@ public class Home extends Activity {
             control(top,"•••",v->extras.setVisibility(extras.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE))
                 .setContentDescription("Свет, время суток, камера и сброс");
             LinearLayout home=dock(viewport,Gravity.TOP|Gravity.LEFT,8);
-            control(home,"‹ Меню",v->menu());
+            control(home,"Ⅱ  Пауза",v->board.studio.pause());
             status=badge(viewport,Gravity.TOP|Gravity.CENTER_HORIZONTAL,10,46);
             board.custom=badge(viewport,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL,78,36);
             board.stats=badge(viewport,Gravity.TOP|Gravity.LEFT,64,32);
@@ -393,6 +400,7 @@ public class Home extends Activity {
                 jump.setVisibility(low.getVisibility());
                 log("firstPerson="+board.first);
             });
+            board.studio=new Studio(this,viewport,m,key);
             setContentView(viewport);
             last=SystemClock.uptimeMillis();
             step(m,null);
@@ -437,7 +445,7 @@ public class Home extends Activity {
     }
     final Runnable clock=new Runnable() {
         public void run() {
-            if(board==null || !active) return;
+            if(board==null || !active || board.state!=0) return;
             step(null,null);
             if(board!=null) board.postDelayed(this,100);
         }
@@ -478,7 +486,12 @@ public class Home extends Activity {
     }
     public void onResume() {
         super.onResume();active=true;
-        if(board!=null) {board.onResume();board.post(clock);return;}
+        if(board!=null) {
+            board.onResume();board.resetTiming=true;
+            if(board.state==0)board.post(clock);
+            else if(board.studio.screen.equals("save") && allowed())board.studio.saveForm();
+            return;
+        }
         refresh();
         SharedPreferences prefs=getPreferences(MODE_PRIVATE);
         if(!allowed() && !prefs.getBoolean("asked",false)){
@@ -490,7 +503,7 @@ public class Home extends Activity {
         }
     }
     public void onBackPressed() {
-        if(board!=null)menu();
+        if(board!=null)board.studio.back();
         else if(launcher!=null && (section!=0 || launcher.sub))launcher.navigate(launcher.sub?section:0);
         else super.onBackPressed();
     }
@@ -504,8 +517,11 @@ public class Home extends Activity {
         boolean inMotion;
         final int[] frame=new int[16];
         final SharedPreferences prefs=getPreferences(MODE_PRIVATE);
-        final int resolution=prefs.getInt("resolution",0);
-        final boolean aim=prefs.getBoolean("aim",true),goals=prefs.getBoolean("objective",true),debug=prefs.getBoolean("stats",false);
+        Studio studio;
+        volatile int state;
+        volatile boolean resetTiming;
+        int resolution=prefs.getInt("resolution",0);
+        volatile boolean aim=prefs.getBoolean("aim",true),goals=prefs.getBoolean("objective",true),debug=prefs.getBoolean("stats",false);
         int accent=MINT;
         boolean reticle=true;
         TextView stats,custom;
@@ -513,7 +529,7 @@ public class Home extends Activity {
         int windowFrames;
         double sum,sum2;
         long windowStart;
-        final float[] input=new float[19];
+        final float[] input=new float[22];
         final int slop=ViewConfiguration.get(Home.this).getScaledTouchSlop();
         final ScaleGestureDetector pinch;
         final View hud;
@@ -562,6 +578,20 @@ public class Home extends Activity {
         }
         protected void onSizeChanged(int w,int h,int oldW,int oldH){
             super.onSizeChanged(w,h,oldW,oldH);
+            resize(w,h);
+        }
+        void configure(){
+            enhanced=prefs.getBoolean("enhanced",true);
+            aim=prefs.getBoolean("aim",true);goals=prefs.getBoolean("objective",true);debug=prefs.getBoolean("stats",false);
+            resolution=prefs.getInt("resolution",0);
+            resize(getWidth(),getHeight());
+            queueEvent(()->{
+                input[17]=prefs.getBoolean("shadows",true)?1:0;
+                input[18]=prefs.getBoolean("debris",true)?1:0;
+            });
+            requestRender();
+        }
+        void resize(int w,int h){
             if(w<=0 || h<=0)return;
             float scale=resolution==0?Math.min(1f,810f/h):new float[]{1,.5f,.67f,.8f,1}[resolution];
             getHolder().setFixedSize(Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)));
@@ -593,29 +623,41 @@ public class Home extends Activity {
         public void onDrawFrame(GL10 gl) {
             if(failed)return;
             long now=SystemClock.elapsedRealtimeNanos();
+            int current=state;
+            if(resetTiming || current!=0){
+                previous=sample=windowStart=now;frames=windowFrames=0;sum=sum2=0;resetTiming=false;
+            }
+            input[19]=current;
             input[13]=enhanced?1:0;input[10]=tool;input[12]=sky;
             input[11]=Math.max(0,1-(SystemClock.uptimeMillis()-strike)/280f);
             input[0]=yaw;input[1]=pitch;input[2]=zoom;input[3]=first?1:0;
             input[4]=forward;input[5]=strafe;input[6]=jump.getAndSet(false)?1:0;input[8]=low?1:0;input[9]=flash?1:0;input[7]=spawn.getAndSet(false)?1:0;
+            if(current==2){
+                input[0]=studio.yaw;input[1]=studio.pitch;input[2]=studio.zoom;
+                input[20]=studio.panX;input[21]=studio.panY;
+            }
             check(render(width,height,input,(now-previous)*1e-9f,false));
-            if(debug){
+            if(current!=0)return;
+            {
                 double ms=(now-previous)/1e6;
                 sum+=ms;sum2+=ms*ms;windowFrames++;
                 if(now-windowStart>=500000000L){
                     double mean=sum/windowFrames;
                     double jitter=Math.sqrt(Math.max(0,sum2/windowFrames-mean*mean));
                     String report=String.format(Locale.ROOT,"%.0f FPS   %d×%d\nКадр %.1f мс\nДжиттер %.1f мс",1000/mean,width,height,mean,jitter);
-                    runOnUiThread(()->{if(board==this){stats.setText(report);stats.setVisibility(View.VISIBLE);}});
+                    if(debug)runOnUiThread(()->{if(board==this && state==0 && debug){stats.setText(report);stats.setVisibility(View.VISIBLE);}});
+                    if(now-sample>2000000000L)log(String.format(Locale.ROOT,"frameMs=%.2f jitterMs=%.2f",mean,jitter));
                     windowFrames=0;sum=sum2=0;windowStart=now;
                 }
             }
             previous=now;frames++;
-            if(now-sample>5000000000L) {
+            if(now-sample>2000000000L) {
                 log("FPS="+Math.round(frames*1e9/(now-sample))+" "+width+"x"+height+" firstPerson="+first);
                 sample=now;frames=0;
             }
         }
         public boolean onTouchEvent(MotionEvent e) {
+            if(state!=0)return state==2?studio.touch(e):true;
             if(!first) pinch.onTouchEvent(e);
             int action=e.getActionMasked(),k=e.getActionIndex(),id=e.getPointerId(k);
             float x=e.getX(k),y=e.getY(k),size=Math.max(1,Math.min(getWidth(),getHeight()));
