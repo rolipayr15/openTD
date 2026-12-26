@@ -1,3 +1,4 @@
+#include <cstring>
 // SPDX-License-Identifier: GPL-3.0-only
 #include "world.hpp"
 #include <mutex>
@@ -15,8 +16,8 @@ static std::unique_ptr<Volume> model;
 static World world;
 static std::mutex guard;
 static Camera camera(float yaw,float pitch,float zoom,bool first) {
-    Camera c(*model,yaw,pitch,first?1.f:zoom);
-    if(first) c.eye=world.player;
+    Camera c(*model,yaw,pitch,first?1.24f:zoom);
+    if(first) c.eye=world.player+V{0,0,world.bob};
     return c;
 }
 static lua_State* vm;
@@ -36,9 +37,11 @@ static void limit(lua_State* L, lua_Debug*) {
     luaL_error(L,"Instruction limit");
 }
 static int getInt(lua_State* L) {
-    if (std::string(luaL_checkstring(L,1))!="level.removed")
-        return luaL_error(L,"Unsupported GetInt key");
-    lua_pushinteger(L,removed);
+    const char* key=luaL_checkstring(L,1);
+    if(!strcmp(key,"level.removed")) lua_pushinteger(L,removed);
+    else if(!strcmp(key,"level.falling")) lua_pushinteger(L,world.support.falling.size());
+    else if(!strcmp(key,"level.landed")) lua_pushinteger(L,world.support.landed);
+    else return luaL_error(L,"Unsupported GetInt key");
     return 1;
 }
 static int setString(lua_State* L) {
@@ -81,6 +84,15 @@ static void start(const Bytes& vox,const std::string& code) {
     if (code.find(char(27))!=std::string::npos) throw std::runtime_error("Text Lua only");
     vm=lua_newstate(allocate,nullptr);
     if (!vm) throw std::runtime_error("Lua allocation");
+    lua_register(vm,"GetPlayerCrouch",[](lua_State* L){lua_pushnumber(L,world.crouch);return 1;});
+    lua_register(vm,"IsPlayerGrounded",[](lua_State* L){lua_pushboolean(L,world.grounded);return 1;});
+    lua_register(vm,"IsPlayerJumping",[](lua_State* L){lua_pushboolean(L,world.jumping);return 1;});
+    lua_register(vm,"SetBreakColumn",[](lua_State* L){
+        double id=luaL_checknumber(L,1);
+        if(!(id>=1 && id<=255 && id==std::floor(id))) return luaL_error(L,"Invalid material");
+        world.fragileColumn=int(id);
+        return 0;
+    });
     lua_register(vm,"GetInt",getInt);
     lua_register(vm,"SetString",setString);
     // Keep callback keys alive even when a script reaches its memory limit.
@@ -91,12 +103,43 @@ static void start(const Bytes& vox,const std::string& code) {
     check(lua_pcall(vm,0,0,0));
     call("init");
 }
-static bool tap(const Camera& camera,float u,float v) {
-    auto h=trace(*model,camera.eye,camera.ray(u,v));
-    if (!h.id || !model->erase(h.cell[0],h.cell[1],h.cell[2])) return false;
-    world.shatter(*model,h);
+static bool tap(const Camera& camera,float u,float v,int tool=0,bool first=false) {
+    auto ray=camera.ray(u,v);
+    auto h=trace(*model,camera.eye,ray);
+    float length=std::sqrt(ray.x*ray.x+ray.y*ray.y+ray.z*ray.z);
+    if(!h.id || (first && h.t*length>(tool==1?32.f:tool==2?7.f:13.f))) return false;
+    auto strike=[&](Hit hit){
+        if(!hit.id || !model->erase(hit.cell[0],hit.cell[1],hit.cell[2])) return;
+        world.shatter(*model,hit);
+        ++removed;
+        if(hit.id==world.fragileColumn) for(int step:{-1,1}) {
+            Hit part=hit;
+            int x=part.cell[0],y=part.cell[1];
+            for(int z=part.cell[2]+step;World::solid(*model,x,y,z) && model->material(x,y,z)==part.id;z+=step) {
+                part.cell[2]=z;
+                model->erase(x,y,z);
+                world.shatter(*model,part);
+                ++removed;
+            }
+        }
+    };
+    strike(h);
+    if(tool==1) {
+        for(int i=0;i<4;i++) {
+            Hit next=trace(*model,camera.eye,ray);
+            if(!next.id || (next.t-h.t)*length>4.1f) break;
+            strike(next);
+        }
+    } else if(tool==2) {
+        for(int a=0;a<3;++a) for(int step:{-1,1}) {
+            Hit near=h;
+            near.cell[a]+=step;
+            int x=near.cell[0],y=near.cell[1],z=near.cell[2];
+            if(World::solid(*model,x,y,z)) {near.id=model->material(x,y,z);strike(near);}
+        }
+    }
+    world.support.scan(*model,true);
     world.rebuild(*model);
-    ++removed;
     return true;
 }
 #ifdef HOST
@@ -113,7 +156,7 @@ int main() {
     assert(trace(*model,{-1,10.5,1.5},{1,0,0}).cell[0]==0);
     assert(trace(*model,{22,10.5,1.5},{-1,0,0}).cell[0]==20);
     assert(trace(*model,{10.5,10.5,30},{0,0,-1}).cell[2]==23);
-    for(int i=0;i<200;++i) world.advance(*model,.016f,{1,0,0});
+    for(int i=0;i<200;++i) world.advance(*model,.016f,{1,0,i==22?1.f:0.f});
     assert(world.player.x>0 && world.player.x<6 && !World::blocked(*model,world.player,.35f));
     auto fps=camera(0,0,1,true);
     assert(trace(*model,fps.eye,fps.forward).id);
@@ -136,6 +179,54 @@ int main() {
     draw(*model,{*model,0,.4f,1.85f},101,101,true,pixels);
     assert(pixels[0]!=pixels[5100]);
     assert(removed==12 && objective.find("выполнено")!=std::string::npos);
+    auto bridge=read("bridge.vox"), task=read("main.lua");
+    start(bridge,std::string(task.begin(),task.end()));
+    for(int i=0;i<200;i++) world.advance(*model,.02,{1,0,0});
+    assert(world.player.x>16 && world.player.x<17);
+    for(int i=0;i<45;i++) world.advance(*model,.02,{1,0,0},true);
+    assert(world.player.x>17 && world.crouched);
+    for(int i=0;i<100;i++) world.advance(*model,.02,{1,0,0});
+    assert(world.player.x>24 && world.player.x<25 && !world.crouched);
+    for(int i=0;i<40;i++) world.advance(*model,.02,{1,0,i==0?1.f:0.f});
+    assert(world.player.x>26);
+    world.spawn(*model);
+    auto aim=camera(0,0,1,true);
+    aim.eye={-5.5f,10.5f,1.5f};
+    assert(!tap(aim,0,0,0,true));
+    assert(tap(aim,0,0,1,true));
+    assert(world.support.falling.empty());
+    aim.eye.y=28.5f;
+    assert(tap(aim,0,0,1,true));
+    assert(world.support.falling.size()>100);
+    call("tick",.1);
+    assert(objective.find("падает")!=std::string::npos);
+    for(int i=0;i<120;++i) world.advance(*model,1.f/60,{});
+    call("tick",.1);
+    assert(world.support.falling.empty() && model->material(12,19,1));
+    assert(model->firstX(19,1)==10 && !model->material(12,19,9));
+    assert(objective.find("выполнено")!=std::string::npos);
+    float rest=world.player.z;
+    world.advance(*model,.05,{0,0,1});
+    assert(world.player.z>rest && world.jumping);
+    float vz=world.velocity.z;
+    world.advance(*model,.02,{0,0,1});
+    assert(world.velocity.z<vz);
+    for(int i=0;i<80;i++) world.advance(*model,.02,{});
+    assert(world.grounded);
+    world.advance(*model,.02,{},true);
+    assert(world.crouch>0 && world.crouch<1 && world.player.z<rest);
+    for(int i=0;i<10;i++) world.advance(*model,.02,{},true);
+    assert(world.crouched && world.crouch==1);
+    world.feet={4.5f,19.5f,1.001f};
+    assert(model->place(4,19,3,2));
+    world.advance(*model,.02,{});
+    assert(world.crouched);
+    model->erase(4,19,3);
+    world.advance(*model,.02,{});
+    assert(!world.crouched);
+    aim.eye={7.5f,19.5f,1.5f};
+    int before=removed;
+    assert(tap(aim,0,0,2,true) && removed>before+1);
     for (auto s:{"while true do end","os.execute('test')","local a={} while true do a={a,a,a,a,a,a,a,a} end","\033Lua"}) {
         try {start(vox,s); assert(false);} catch(const std::runtime_error&) {}
     }
@@ -167,9 +258,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_org_opentd_beta_Home_run(
         }
         if (!model || !vm) throw std::runtime_error("No scene");
         if (touch) {
-            float a[6];
-            env->GetFloatArrayRegion(touch,0,6,a);
-            tap(camera(a[0],a[1],a[2],a[5]!=0),a[3],a[4]);
+            float a[7];
+            env->GetFloatArrayRegion(touch,0,7,a);
+            tap(camera(a[0],a[1],a[2],a[5]!=0),a[3],a[4],int(a[6]),a[5]!=0);
         }
         call("tick",dt);
         if (vox || touch) {
@@ -188,8 +279,8 @@ extern "C" JNIEXPORT jstring JNICALL Java_org_opentd_beta_Home_render(
     try {
         if(init) { gpu.init(); return nullptr; }
         if(!model || !w || !h) return nullptr;
-        float a[8];
-        env->GetFloatArrayRegion(input,0,8,a);
+        float a[10];
+        env->GetFloatArrayRegion(input,0,10,a);
         if(a[7]) world.spawn(*model);
         bool first=a[3]!=0;
         V motion{};
@@ -197,7 +288,8 @@ extern "C" JNIEXPORT jstring JNICALL Java_org_opentd_beta_Home_render(
             float c=std::cos(a[0]),s=std::sin(a[0]);
             motion={c*a[4]+s*a[5],s*a[4]-c*a[5],a[6]};
         }
-        world.advance(*model,dt,motion);
+        world.flash=a[9]!=0;
+        world.advance(*model,dt,motion,first && a[8]!=0);
         static float time=0;
         time+=std::min(dt,.08f);
         gpu.draw(world,camera(a[0],a[1],a[2],first),w,h,time);

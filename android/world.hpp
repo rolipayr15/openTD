@@ -1,18 +1,73 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
-#include "ray.hpp"
+#include "support.hpp"
 #include <vector>
 #include <stdexcept>
 namespace view3d {
 struct Cube { V center; float size; unsigned color; float shade; unsigned neighbors=0; };
 struct Fragment { Cube cube; V velocity; float life; };
 struct World {
-    V player{};
+
     std::vector<Cube> surface;
     std::vector<Fragment> pieces;
     unsigned revision=0;
+    Support support;
+    V player{},feet{},velocity{};
+    bool grounded=false,crouched=false,flash=false;
+    int fragileColumn=0;
+    bool jumping=false;
+    float stride=0,crouch=0,bob=0;
+    V lamps[2]{};
+    int lights=0;
+    float eyeHeight() const { return 2.55f-1.37f*crouch; }
     void spawn(const Volume& v) {
-        player={-std::max(5.f,v.depth()*.85f),v.height()*.5f,std::max(1.5f,v.depth()*.24f)};
+        velocity={};
+        stride=crouch=bob=0; jumping=false;
+        crouched=false; grounded=true;
+        feet={-5.5f,v.height()*.5f,.002f};
+        player=feet+V{0,0,eyeHeight()};
+    }
+    static bool body(const Volume& v,V feet,bool low) {
+        if(feet.z<0) return true;
+        for(int x=int(floor(feet.x-.38f));x<=int(floor(feet.x+.38f));++x)
+        for(int y=int(floor(feet.y-.38f));y<=int(floor(feet.y+.38f));++y)
+        for(int z=int(floor(feet.z));z<=int(floor(feet.z+(low?1.5f:2.88f)));++z)
+            if(solid(v,x,y,z)) return true;
+        return false;
+    }
+    void walk(const Volume& v,float dt,V input,bool low) {
+        if(body(v,feet,crouched)) {spawn(v);return;}
+        bool duck=low || (crouched && body(v,feet,false));
+        crouch=std::clamp(crouch+(duck?7.f:-7.f)*dt,0.f,1.f);
+        // Keep standing clearance until the camera fits in a low passage.
+        crouched=duck && crouch>=.99f;
+        float rate=std::min(1.f,dt*(grounded?18.f:5.f)),maxSpeed=8.f-5.f*crouch;
+        velocity.x+=(maxSpeed*input.x-velocity.x)*rate;
+        velocity.y+=(maxSpeed*input.y-velocity.y)*rate;
+        if(input.z>0 && grounded && !duck) {jumping=true;velocity.z=15;grounded=false;}
+        for(int a=0;a<2;a++) {
+            V next=feet;
+            (a?next.y:next.x)+=velocity[a]*dt;
+            if(!body(v,next,crouched)) feet=next;
+            else if(grounded && !body(v,feet+V{0,0,1.01f},crouched) &&
+                    !body(v,next+V{0,0,1.01f},crouched)) feet=next+V{0,0,1.01f};
+        }
+        velocity.z-=32*dt;
+        V next=feet+V{0,0,velocity.z*dt};
+        grounded=false;
+        if(body(v,next,crouched)) {
+            grounded=velocity.z<0;
+            float dz=velocity.z*dt;
+            for(int i=0;i<10;i++) {
+                dz*=.5f;
+                if(!body(v,feet+V{0,0,dz},crouched)) feet.z+=dz;
+            }
+            velocity.z=0;
+        } else feet=next;
+        float speed=std::hypot(velocity.x,velocity.y);
+        if(grounded) {stride+=dt*speed*2; jumping=false;}
+        bob+=((grounded?.006f*speed*std::sin(stride):0)-bob)*std::min(1.f,dt*22);
+        player=feet+V{0,0,eyeHeight()};
     }
     static bool solid(const Volume& v,int x,int y,int z) {
         return x>=0 && y>=0 && z>=0 && x<v.width() && y<v.height() && z<v.depth()
@@ -27,7 +82,7 @@ struct World {
         return false;
     }
     void rebuild(const Volume& v) {
-        surface.clear();
+        surface.clear(); lights=0;
         for(int z=0;z<v.depth();++z) for(int y=0;y<v.height();++y) for(int x=0;x<v.width();++x) {
             int id=v.material(x,y,z);
             if(!id || (solid(v,x+1,y,z)&&solid(v,x-1,y,z)&&solid(v,x,y+1,z)&&
@@ -35,6 +90,7 @@ struct World {
             if(surface.size()>=120000) throw std::runtime_error("GPU: over 120000 surface voxels");
             V center{x+.5f,y+.5f,z+.5f};
             unsigned color=v.color(id);
+            if(color==0xffffcd4bu && lights<2) lamps[lights++]=center;
             if(!color) color=0xff808080u | ((id*7919)&0x7f7f7f);
             float shade=1;
             if(v.width()*v.height()*v.depth()<150000 &&
@@ -42,6 +98,7 @@ struct World {
             unsigned mask=0;
             for(int dz=-1;dz<=1;++dz) for(int dy=-1;dy<=1;++dy) for(int dx=-1;dx<=1;++dx)
                 if(solid(v,x+dx,y+dy,z+dz)) mask|=1u<<(13+dx+3*dy+9*dz);
+            if(!support.moving.empty() && support.moving[(z*v.height()+y)*v.width()+x]) mask|=1u<<31;
             surface.push_back({center,1,color,shade,mask});
         }
         ++revision;
@@ -70,13 +127,14 @@ struct World {
             } else p=q;
         }
     }
-    void advance(const Volume& v,float dt,V motion) {
+    void advance(Volume& v,float dt,V motion,bool low=false) {
         dt=std::clamp(dt,0.f,.08f);
+        if(support.advance(v,dt)) rebuild(v);
         while(dt>0) {
             float t=std::min(dt,1.f/120);
             dt-=t;
-            V velocity=motion*11;
-            move(v,player,velocity,.35f,t,0);
+            walk(v,t,motion,low);
+            motion.z=0;
             for(auto& f:pieces) {
                 f.velocity.z-=22*t;
                 move(v,f.cube.center,f.velocity,f.cube.size*.5f,t,.36f);

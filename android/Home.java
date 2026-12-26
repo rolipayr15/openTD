@@ -40,20 +40,18 @@ public class Home extends Activity {
     public void onCreate(Bundle b) {
         super.onCreate(b);
         journal=new File(getFilesDir(),"beta.log");
-        log("openTD 0.3.0-beta.1 / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
+        log("openTD 0.4.0-beta.1 / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
         menu();
     }
-    void layout(boolean scroll) {
+    void layout() {
         page=new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setPadding(dp(20),dp(16),dp(20),dp(16));
         page.setBackgroundColor(BG);
-        if(scroll) {
-            ScrollView view=new ScrollView(this);
-            view.setBackgroundColor(BG);
-            view.addView(page);
-            setContentView(view);
-        } else setContentView(page);
+        ScrollView view=new ScrollView(this);
+        view.setBackgroundColor(BG);
+        view.addView(page);
+        setContentView(view);
     }
     TextView label(String text,int size,int color) {
         TextView t=new TextView(this);
@@ -74,27 +72,28 @@ public class Home extends Activity {
         if(board!=null) { board.removeCallbacks(clock); board.onPause(); }
         board=null;
         run(null,null,null,null,0);
-        layout(true);
-        label("openTD   /   BETA 03   /   GLES 3",15,MINT);
+        layout();
+        label("openTD   /   BETA 04   /   GLES 3",15,MINT);
         label("Мои сценарии",30,Color.WHITE);
         button("＋  Импорт ZIP",v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),1));
         button("Сохранить журнал",v->startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
             .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"openTD.log"),2));
         status=label("Файлы остаются на устройстве",14,SOFT);
-        card(null);
+        card(null,"bridge.zip");
+        card(null,"beacon.zip");
         File[] files=getFilesDir().listFiles((dir,name)->name.endsWith(".zip"));
-        if(files!=null) for(File f:files) card(f);
+        if(files!=null) for(File f:files) card(f,null);
     }
-    InputStream source(File f)throws IOException {
-        return f==null?getAssets().open("beacon.zip"):new FileInputStream(f);
+    InputStream source(File f,String asset)throws IOException {
+        return f==null?getAssets().open(asset):new FileInputStream(f);
     }
-    void card(File f) {
-        try(InputStream in=source(f)) {
+    void card(File f,String asset) {
+        try(InputStream in=source(f,asset)) {
             Mod m=new Mod(in);
             label(m.name,22,Color.WHITE);
             label(m.author+"  /  "+(f==null?"Встроенный":"Локальный")+"\n"+m.desc,15,SOFT);
-            button("▶  Запустить",v->play(f));
+            button("▶  Запустить",v->play(f,asset));
         } catch(Exception e) { error(e); }
         if(f!=null) button("Удалить",v->new AlertDialog.Builder(this).setMessage("Удалить этот мод?")
             .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,i)->{f.delete();menu();}).show());
@@ -179,39 +178,69 @@ public class Home extends Activity {
             if(vox==null) throw new IOException("Нет vox");
         }
     }
-    void play(File f) {
-        try(InputStream in=source(f)) {
+    void play(File f,String asset) {
+        try(InputStream in=source(f,asset)) {
             Mod m=new Mod(in);
             log("start vox="+m.vox.length+" lua="+m.lua.length);
-            layout(false);
-            TextView heading=label(m.name+"    ·    ↺ Сброс вида",16,MINT);
-            heading.setSingleLine(true);
-            heading.setOnClickListener(v->board.reset());
-            status=label("",16,Color.WHITE);
-            status.setMaxLines(2);
             board=new Board();
             FrameLayout viewport=new FrameLayout(this);
+            viewport.setMotionEventSplittingEnabled(true);
             viewport.addView(board);
             viewport.addView(board.hud);
-            page.addView(viewport,new LinearLayout.LayoutParams(-1,0,1));
-            TextView hint=label("Вращай • Щипок меняет масштаб • Тап разбивает",12,SOFT);
-            LinearLayout controls=new LinearLayout(this);
-            page.addView(controls);
-            Button mode=new Button(this);
-            mode.setAllCaps(false);
-            mode.setText("От первого лица");
-            controls.addView(mode,new LinearLayout.LayoutParams(0,-2,2));
-            Button up=lift(controls,"↑",1),down=lift(controls,"↓",-1);
-            mode.setOnClickListener(v->{
+            LinearLayout top=new LinearLayout(this);
+            top.setBackgroundColor(0xa6101923);
+            viewport.addView(top,new FrameLayout.LayoutParams(-1,dp(42),Gravity.TOP));
+            control(top,"← Моды",v->menu());
+            status=new TextView(this);
+            status.setGravity(Gravity.CENTER);
+            status.setTextColor(Color.WHITE);
+            status.setTextSize(13);
+            status.setMaxLines(2);
+            top.addView(status,new LinearLayout.LayoutParams(0,-1,1));
+            control(top,"Свет",v->{
+                board.flash=!board.flash;
+                ((Button)v).setText(board.flash?"Свет ✓":"Свет");
+            });
+            control(top,"Сброс",v->board.reset());
+            LinearLayout bar=new LinearLayout(this);
+            bar.setMotionEventSplittingEnabled(true);
+            FrameLayout.LayoutParams dock=new FrameLayout.LayoutParams(-2,dp(50),Gravity.BOTTOM|Gravity.RIGHT);
+            dock.setMargins(0,0,dp(10),dp(10));
+            viewport.addView(bar,dock);
+            String[] names={"Кирка","Бур","Молот"};
+            control(bar,"Бур ↻",v->{
+                board.tool=(board.tool+1)%3;
+                ((Button)v).setText(names[board.tool]+" ↻");
+                board.hud.invalidate();
+            });
+            control(bar,"Удар",v->board.use(0,0));
+            Button low=control(bar,"Присесть",null);
+            low.setOnTouchListener((v,e)->{
+                boolean hold=e.getActionMasked()==MotionEvent.ACTION_DOWN || e.getActionMasked()==MotionEvent.ACTION_MOVE;
+                if(board!=null && board.low!=hold) {
+                    board.low=hold;
+                    log("crouch="+hold);
+                }
+                v.setBackgroundColor(hold?0xe3367060:0xd5102431);
+                return true;
+            });
+            Button jump=control(bar,"Прыжок",null);
+            jump.setOnTouchListener((v,e)->{
+                if(board!=null && e.getActionMasked()==MotionEvent.ACTION_DOWN) {
+                    board.jump.set(true);
+                    log("jump crouch="+board.low);
+                }
+                return true;
+            });
+            control(top,"Орбита",v->{
                 board.first=!board.first;
                 board.reset();
-                mode.setText(board.first?"Орбита":"От первого лица");
-                hint.setText(board.first?"Слева ход • Справа обзор • Тап разбивает":"Вращай • Щипок меняет масштаб • Тап разбивает");
-                up.setVisibility(board.first?View.VISIBLE:View.GONE);
-                down.setVisibility(up.getVisibility());
+                ((Button)v).setText(board.first?"Орбита":"Игрок");
+                low.setVisibility(board.first?View.VISIBLE:View.GONE);
+                jump.setVisibility(low.getVisibility());
                 log("firstPerson="+board.first);
             });
-            button("←  К модам",v->menu());
+            setContentView(viewport);
             last=SystemClock.uptimeMillis();
             step(m,null);
             if(board!=null) board.postDelayed(clock,100);
@@ -225,9 +254,12 @@ public class Home extends Activity {
             menu(); error(new IOException(new String(reply,1,reply.length-1,UTF_8))); return;
         }
         String text=new String(reply,UTF_8);
-        if(!text.contentEquals(status.getText())) status.setText(text);
+        if(!text.contentEquals(status.getText())) {
+            status.setText(text);
+            if(board.frame[3]>0) log("objective changed removed="+board.frame[3]);
+        }
         if(m!=null || touch!=null) {
-            log("scene "+board.frame[0]+"x"+board.frame[1]+"x"+board.frame[2]+" removed="+board.frame[3]);
+            log("scene "+board.frame[0]+"x"+board.frame[1]+"x"+board.frame[2]+" tool="+board.tool+" removed="+board.frame[3]);
 
         }
     }
@@ -238,16 +270,18 @@ public class Home extends Activity {
             if(board!=null) board.postDelayed(this,100);
         }
     };
-    Button lift(LinearLayout row,String text,float speed) {
+    Button control(LinearLayout row,String text,View.OnClickListener action) {
         Button b=new Button(this);
+        b.setAllCaps(false);
         b.setText(text);
-        row.addView(b,new LinearLayout.LayoutParams(0,-2,1));
-        b.setVisibility(View.GONE);
-        b.setOnTouchListener((v,e)->{
-            if(board!=null) board.vertical=e.getActionMasked()==MotionEvent.ACTION_DOWN ||
-                e.getActionMasked()==MotionEvent.ACTION_MOVE?speed:0;
-            return true;
-        });
+        b.setTextColor(MINT);
+        b.setTextSize(13);
+        b.setPadding(dp(3),0,dp(3),0);
+        b.setBackgroundColor(0xd5102431);
+        b.setOnClickListener(action);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(82),-1);
+        lp.leftMargin=dp(2);
+        row.addView(b,lp);
         return b;
     }
     public void onPause() {
@@ -266,12 +300,15 @@ public class Home extends Activity {
     }
     class Board extends GLSurfaceView implements GLSurfaceView.Renderer {
         final int[] frame=new int[4];
-        final float[] input=new float[8];
+        final float[] input=new float[10];
         final int slop=ViewConfiguration.get(Home.this).getScaledTouchSlop();
         final ScaleGestureDetector pinch;
         final View hud;
-        volatile float yaw=-.65f,pitch=.35f,zoom=1.87f,forward,strafe,vertical;
-        volatile boolean first;
+        volatile float yaw=0,pitch=-.29f,zoom=1.87f,forward,strafe;
+        int tool=1;
+        long strike;
+        final java.util.concurrent.atomic.AtomicBoolean jump=new java.util.concurrent.atomic.AtomicBoolean();
+        volatile boolean first=true,low,flash;
         final java.util.concurrent.atomic.AtomicBoolean spawn=new java.util.concurrent.atomic.AtomicBoolean();
         float downX,downY,baseYaw,basePitch,stickX,stickY;
         boolean moved,multi,failed;
@@ -283,6 +320,32 @@ public class Home extends Activity {
                 final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
                 protected void onDraw(Canvas c) {
                     if(!first)return;
+                    float t=Math.min(1,(SystemClock.uptimeMillis()-strike)/260f);
+                    if(t<1) postInvalidateOnAnimation();
+                    c.save();
+                    c.translate(getWidth()*.84f,getHeight());
+                    float scale=getHeight()/360f;
+                    c.scale(scale,scale);
+                    c.rotate(-26-24*(float)Math.sin(t*Math.PI));
+                    p.setColor(0xff352a26);
+                    c.drawRect(-10,-142,10,20,p);
+                    p.setColor(0xff966039);
+                    c.drawRect(-9,-142,3,20,p);
+                    int span=tool==2?40:tool==1?34:52;
+                    int depth=tool==0?13:35;
+                    p.setColor(0xff233140);
+                    c.drawRect(-span,-150,span,-150+depth,p);
+                    p.setColor(0xff586778);
+                    c.drawRect(-span,-150,span,-145,p);
+                    p.setColor(tool==1?0xffef9c30:0xff8c9ca6);
+                    c.drawRect(-span+5,-145,span-8,-150+depth-4,p);
+                    if(tool==1) {
+                        p.setColor(0xff374659);
+                        c.drawRect(-74,-138,-34,-128,p);
+                        p.setColor(0xffa4afbd);
+                        for(int i=0;i<5;i++) c.drawRect(-72+i*7,-139,-69+i*7,-127,p);
+                    }
+                    c.restore();
                     float x=walk<0?getWidth()*.21f:stickX,y=walk<0?getHeight()*.73f:stickY;
                     p.setColor(0x55ffffff);
                     c.drawCircle(x,y,dp(43),p);
@@ -302,12 +365,17 @@ public class Home extends Activity {
             setEGLConfigChooser(8,8,8,0,16,0);
             setRenderer(this);
         }
+        void use(float u,float v) {
+            strike=SystemClock.uptimeMillis();
+            hud.invalidate();
+            step(null,new float[]{yaw,pitch,zoom,u,v,first?1:0,tool});
+        }
         void releaseInput() {
-            walk=look=-1; forward=strafe=vertical=0;hud.invalidate();
+            walk=look=-1; forward=strafe=0; low=false;jump.set(false);hud.invalidate();
         }
         void reset() {
             releaseInput();
-            yaw=first?0:-.65f;pitch=first?-.15f:.35f;zoom=1.87f;
+            yaw=first?0:-.65f;pitch=first?-.29f:.35f;zoom=1.87f;
             spawn.set(true);
         }
         void check(String err) {
@@ -325,7 +393,7 @@ public class Home extends Activity {
             if(failed)return;
             long now=SystemClock.elapsedRealtimeNanos();
             input[0]=yaw;input[1]=pitch;input[2]=zoom;input[3]=first?1:0;
-            input[4]=forward;input[5]=strafe;input[6]=vertical;input[7]=spawn.getAndSet(false)?1:0;
+            input[4]=forward;input[5]=strafe;input[6]=jump.getAndSet(false)?1:0;input[8]=low?1:0;input[9]=flash?1:0;input[7]=spawn.getAndSet(false)?1:0;
             check(render(width,height,input,(now-previous)*1e-9f,false));
             previous=now;frames++;
             if(now-sample>5000000000L) {
@@ -340,7 +408,7 @@ public class Home extends Activity {
             if(action==MotionEvent.ACTION_CANCEL) {releaseInput();return true;}
             if(action==MotionEvent.ACTION_DOWN) multi=false;
             if(action==MotionEvent.ACTION_DOWN || action==MotionEvent.ACTION_POINTER_DOWN) {
-                if(first && x<getWidth()*.4f && walk<0) {
+                if(first && x<getWidth()*.26f && walk<0) {
                     walk=id;stickX=x;stickY=y;hud.invalidate();
                 } else if(look<0) {
                     look=id;downX=x;downY=y;baseYaw=yaw;basePitch=pitch;moved=false;
@@ -366,7 +434,7 @@ public class Home extends Activity {
                 if(id==look) {
                     look=-1;
                     if(!multi && !moved && Math.hypot(x-downX,y-downY)<=slop) {
-                        step(null,new float[]{yaw,pitch,zoom,(2*x-getWidth())/size,(getHeight()-2*y)/size,first?1:0});
+                        use((2*x-getWidth())/size,(getHeight()-2*y)/size);
                     }
                 }
             }

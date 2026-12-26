@@ -36,6 +36,8 @@ float occupied(vec3 offset){
 }
 uniform vec3 eye,forwardDir,rightDir,upDir;
 uniform vec2 lens;
+uniform float fall;
+uniform vec4 lamp0,lamp1;
 out vec3 color;
 out vec3 ray;
 out vec2 uv;
@@ -57,6 +59,7 @@ void main(){
     local[(a+1)%3]=uv.x-.5;
     local[(a+2)%3]=uv.y-.5;
     vec3 pos=cube.xyz+local*cube.w-eye;
+    if((mask & 0x80000000u)!=0u) pos.z-=fall;
     float z=dot(pos,forwardDir);
     gl_Position=vec4(vec2(dot(pos,rightDir),dot(pos,upDir))*lens,z*1.0001-.100005,z);
     vec3 side=vec3(0);
@@ -64,9 +67,12 @@ void main(){
     vec3 other=2.*local-n-side;
     float occ=occupied(n+side)+occupied(n+other)+occupied(n+side+other);
     float diffuse=max(dot(n,vec3(-.54,.39,.75)),0.);
-    vec3 ambient=vec3(.53,.63,.74)*(.94+.26*n.z);
-    vec3 sun=vec3(.79,.63,.43)*diffuse*shade*shade;
-    color=tint.bgr*(ambient+sun)*(1.-.16*occ);
+    vec3 ambient=vec3(.48,.59,.73)*(.91+.3*n.z);
+    vec3 sun=vec3(.94,.72,.43)*diffuse*shade*shade;
+    vec3 d0=lamp0.xyz-pos-eye,d1=lamp1.xyz-pos-eye;
+    float glow=lamp0.w*max(0.,dot(n,d0))/pow(1.+dot(d0,d0)*.24,1.5)
+              +lamp1.w*max(0.,dot(n,d1))/pow(1.+dot(d1,d1)*.24,1.5);
+    color=tint.bgr*(ambient+sun+vec3(.85,.45,.12)*glow)*(1.-.16*occ);
     if(distance(tint.bgr,vec3(1.,.804,.294))<.01) color=vec3(1.35,1.04,.54);
     ray=pos;
 })");
@@ -76,7 +82,8 @@ in vec3 color;
 in vec3 ray;
 uniform bool sky;
 uniform vec3 eye;
-uniform float time;
+uniform float time,torch;
+uniform vec3 forwardDir;
 vec3 coast(vec3 d){
     float sun=max(0.,dot(d,normalize(vec3(-.54,.39,.75))));
     vec3 haze=vec3(.99,.823,.63);
@@ -101,7 +108,9 @@ void main(){
     if(sky){frag=vec4(coast(normalize(ray)),1.);return;}
     vec2 edge=min(uv,1.-uv);
     vec3 lit=color*(.94+.06*smoothstep(0.,.032,min(edge.x,edge.y)));
-    frag=vec4(mix(lit,vec3(.88,.83,.72),smoothstep(20.,195.,length(ray))*.85),1.);
+    float cone=smoothstep(.88,.986,dot(normalize(ray),forwardDir));
+    lit+=torch*cone*(color+vec3(.14)) * vec3(1.,.94,.76)/(1.+.008*dot(ray,ray));
+    frag=vec4(mix(lit,vec3(.88,.83,.72),smoothstep(8.,120.,length(ray))*.85),1.);
 })");
         glAttachShader(program,vs); glAttachShader(program,fs);
         glLinkProgram(program);
@@ -131,6 +140,12 @@ void main(){
         glUseProgram(program);
         auto set=[&](const char* key,V v){glUniform3f(glGetUniformLocation(program,key),v.x,v.y,v.z);};
         set("eye",cam.eye);set("forwardDir",cam.forward);set("rightDir",cam.right);set("upDir",cam.up);
+        glUniform1f(glGetUniformLocation(program,"fall"),world.support.offset);
+        glUniform1f(glGetUniformLocation(program,"torch"),world.flash?1.f:0.f);
+        for(int i=0;i<2;++i) {
+            V l=world.lamps[i];
+            glUniform4f(glGetUniformLocation(program,i?"lamp1":"lamp0"),l.x,l.y,l.z,i<world.lights?1.f:0.f);
+        }
         float f=std::min(w,h)*cam.zoom/.74f;
         glUniform2f(glGetUniformLocation(program,"lens"),f/w,f/h);
         glUniform1i(glGetUniformLocation(program,"sky"),0);

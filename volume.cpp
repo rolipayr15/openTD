@@ -27,6 +27,13 @@ int Volume::block(int x, int y, int z) const {
 int Volume::material(int x, int y, int z) const {
     return cells[index(x,y,z)];
 }
+bool Volume::place(int x,int y,int z,std::uint8_t id) {
+    auto& cell=cells[index(x,y,z)];
+    if (!id || cell) return false;
+    cell=id;
+    masks[block(x,y,z)] |= bit(x,y,z);
+    return true;
+}
 bool Volume::erase(int x, int y, int z) {
     auto& cell = cells[index(x,y,z)];
     if (!cell) return false;

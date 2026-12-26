@@ -15,6 +15,7 @@ public:
     int depth() const { return d; }
     std::uint32_t color(std::uint8_t id) const { return palette[id]; }
     int material(int x, int y, int z) const;
+    bool place(int x,int y,int z,std::uint8_t id);
     bool erase(int x, int y, int z);
     // Search along +X from the left face. Return -1 for an empty row.
     int firstX(int y, int z) const;

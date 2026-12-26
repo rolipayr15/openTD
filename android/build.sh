@@ -7,7 +7,8 @@ sdk="$ANDROID_HOME/platforms/android-35/android.jar"
 mkdir -p lib/arm64-v8a classes assets
 python3 demo.py
 unzip -o beacon.zip beacon.vox
-cp beacon.zip LUA-LICENSE.txt ../LICENSE assets/
+unzip -o bridge.zip bridge.vox main.lua
+cp bridge.zip beacon.zip LUA-LICENSE.txt ../LICENSE assets/
 curl --retry 3 -fsSL https://www.lua.org/ftp/lua-5.1.5.tar.gz -o lua.tar.gz
 echo '2640fc56a795f29d28ef15e13c34a47e223960b0240e8cb0a82d9b0738695333  lua.tar.gz' | sha256sum -c
 tar xzf lua.tar.gz
