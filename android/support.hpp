@@ -132,7 +132,39 @@ struct Support {
         ++revision;
     }
 
-    void collide(const Volume& v,int i,int j,float dt){
+    // Closing speed at the contact, including angular motion. A small chip
+    // transfers less energy than a beam. Strength is in scene units per second.
+    float strength[256]{};
+    struct Chip {int index; V normal;float speed;int material;};
+    std::vector<Chip> chipped;
+    int fractured=0,broken=0;
+    float threshold(unsigned id,const unsigned* finish) const {
+        if(strength[id])return strength[id];
+        return finish[id]==1?28.f:finish[id]==3?3.f:finish[id]==4?5.f:16.f;
+    }
+    bool fracture(Volume& v,int index,int body,V normal,float speed,const unsigned* finish,float scale){
+        int w=v.width(),h=v.height(),plane=w*h;
+        int x=index%w,y=index/w%h,z=index/plane;
+        if(!z || !v.dense()[index])return false;
+        float ratio=speed/threshold(v.dense()[index],finish);
+        if(ratio<1)return false;
+        int r=ratio>2?2:1;
+        for(int dz=-r;dz<=r;dz++)for(int dy=-r;dy<=r;dy++)for(int dx=-r;dx<=r;dx++){
+            int d=dx*dx+dy*dy+dz*dz;
+            if(d>r*r || z+dz<=0 || !cell(v,x+dx,y+dy,z+dz,body))continue;
+            int k=index+dx+dy*w+dz*plane;
+            unsigned id=v.dense()[k];
+            if(speed<threshold(id,finish)*(1+.12f*d))continue;
+            if(chipped.size()>=64)return !v.dense()[index];
+            if(v.erase(x+dx,y+dy,z+dz)){
+                chipped.push_back({k,normal,speed*scale,int(id)});
+                ++broken;
+            }
+        }
+        return !v.dense()[index];
+    }
+
+    void collide(Volume& v,int i,int j,float dt,const unsigned* finish,float scale){
         Rigid &a=bodies[i],&b=bodies[j];
         if(j) {
             V d=a.position-b.position;
@@ -140,12 +172,26 @@ struct Support {
             if(dot(d,d)>reach*reach)return;
         }
         const size_t base=contacts.size();
-        auto contact=[&](V p,V n,float depth){
+        int first=-1;
+        auto contact=[&](V p,V n,float depth,int other=-1){
             if(depth<=0)return;
+            if(!v.dense()[first])return;
+            if(other>=0 && chipped.size()<64){
+                float closing=dot(b.speedAt(p)-a.speedAt(p),n);
+                if(closing>0){
+                    float speed=closing/(scale*std::sqrt(1+5*(a.invMass+b.invMass)));
+                    float ta=threshold(v.dense()[first],finish),tb=threshold(v.dense()[other],finish);
+                    if(tb<=ta && fracture(v,other,j,n,speed,finish,scale))return;
+                    if(fracture(v,first,i,n*(-1),speed,finish,scale))return;
+                }
+            }
             contacts.emplace_back(a,b,p,n,depth,dt);
             a.touched=b.touched=true;
         };
         for(V local:a.skin){
+            auto index=[&](int x,int y,int z){return (z*v.height()+y)*v.width()+x;};
+            first=index(int(local.x),int(local.y),int(local.z));
+            if(!v.dense()[first])continue;
             V p=a.point(local);
             if(!j && p.z<.5f)contact(p,V{0,0,1},.5f-p.z);
             V q=j?b.local(p):p;
@@ -165,10 +211,10 @@ struct Support {
                     if(!neighbor && dist<best){best=dist;escape=axis;}
                 } else if(neighbor) {
                     V n=b.axes.apply(axis)*(-1);
-                    contact(p-n*.5f,n,.5f-dist);
+                    contact(p-n*.5f,n,.5f-dist,index(x+(k==0?s:0),y+(k==1?s:0),z+(k==2?s:0)));
                 }
             }
-            if(inside && best<2)contact(p,b.axes.apply(escape),best+.5f);
+            if(inside && best<2)contact(p,b.axes.apply(escape),best+.5f,index(x,y,z));
         }
         size_t count=contacts.size()-base;
         if(!count)return;
@@ -183,7 +229,7 @@ struct Support {
             a.asleep=b.asleep=false;
         }
     }
-    void advance(const Volume& v,float dt,float scale){
+    void advance(Volume& v,float dt,float scale,float gravity,const unsigned* finish){
         if(!active())return;
         constexpr float step=1.f/120;
         clock+=dt;
@@ -191,13 +237,13 @@ struct Support {
             clock-=step;
             ++revision;
             contacts.clear();
-            for(size_t i=1;i<bodies.size();i++)bodies[i].accelerate(step,32*scale);
+            for(size_t i=1;i<bodies.size();i++)bodies[i].accelerate(step,32*scale*gravity);
             for(size_t i=1;i<bodies.size();i++){
-                if(!bodies[i].asleep)collide(v,int(i),0,step);
+                if(!bodies[i].asleep)collide(v,int(i),0,step,finish,scale);
                 for(size_t j=1;j<i;j++){
                     if(bodies[i].asleep && bodies[j].asleep)continue;
-                    if(bodies[i].skin.size()<bodies[j].skin.size())collide(v,int(i),int(j),step);
-                    else collide(v,int(j),int(i),step);
+                    if(bodies[i].skin.size()<bodies[j].skin.size())collide(v,int(i),int(j),step,finish,scale);
+                    else collide(v,int(j),int(i),step,finish,scale);
                 }
             }
             for(int k=0;k<12;k++)for(auto& c:contacts)c.solve();

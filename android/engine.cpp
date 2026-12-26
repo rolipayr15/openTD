@@ -39,6 +39,7 @@ static void limit(lua_State* L, lua_Debug*) {
 static int getInt(lua_State* L) {
     const char* key=luaL_checkstring(L,1);
     if(!strcmp(key,"level.removed")) lua_pushinteger(L,removed);
+    else if(!strcmp(key,"level.broken")) lua_pushinteger(L,world.support.broken);
     else if(!strcmp(key,"level.falling")) lua_pushinteger(L,world.support.active());
     else if(!strcmp(key,"level.bearings")) lua_pushinteger(L,world.support.supportedPads);
     else if(!strcmp(key,"level.bodies")) lua_pushinteger(L,world.support.bodies.size()-1);
@@ -130,6 +131,14 @@ static void start(const Bytes& vox,const std::string& code) {
         if(world.revision || !(ratio>=.75 && ratio<=2))
             return luaL_error(L,"Invalid player size");
         world.playerSize=float(ratio);
+        return 0;
+    });
+    lua_register(vm,"SetImpactStrength",[](lua_State* L){
+        double id=luaL_checknumber(L,1);
+        double value=luaL_checknumber(L,2);
+        if(world.revision || !(id>=1 && id<=255 && id==int(id) && value>=.5 && value<=100))
+            return luaL_error(L,"SetImpactStrength expects material 1..255 and strength 0.5..100 on load");
+        world.support.strength[int(id)]=value;
         return 0;
     });
     lua_register(vm,"SetBearing",[](lua_State* L){
@@ -253,6 +262,7 @@ static bool tap(const Camera& camera,float u,float v,int tool=0,bool first=false
             if(World::solid(*model,x,y,z)) {near.id=model->material(x,y,z);strike(near);}
         }
     }
+    world.damagePending=false;
     world.support.scan(*model,world.finish,camera.eye+ray*h.t,ray*(1/length),
         tool==2?8500.f:tool==1?2800.f:900.f);
     world.rebuild(*model);
@@ -309,11 +319,18 @@ int main() {
     auto aim=camera(0,0,1,true);
     assert(world.scale==4 && world.playerSize==1.5f && world.customStart && world.finish[38]==2);
     for(int i=0;i<120;i++) world.advance(*model,1.f/60,{});
-    assert(!world.support.active());
+    assert(!world.support.active() && !world.support.broken);
     for(float y:{41.5f,113.5f}) {
         auto aimPoint=V{80.1f,y,16.5f};
         assert(trace(*model,aim.eye,aimPoint+aim.eye*(-1)).id==11);
     }
+    auto canopy=[&](int y){
+        int n=0;
+        for(int i=-3;i<=3;i++)for(int j=-3;j<=3;j++)for(int z=20;z<=28;z++)
+            n+=model->material(72+i,y+j,z)!=0;
+        return n;
+    };
+    int left=canopy(28),right=canopy(128);
     for(float y:{40.5f,112.5f}) {
         aim.eye={10,y+1,16.5f};
         assert(!tap(aim,0,0,0,true));
@@ -344,6 +361,10 @@ int main() {
     }
     assert(!world.support.active() && world.support.peakSpin>.01f);
     assert(world.support.bodies.back().position.z<34);
+    assert(world.support.broken>0 && world.support.fractured<world.support.broken);
+    fprintf(stderr,"crowns %d -> %d, %d -> %d\n",left,canopy(28),right,canopy(128));
+    assert(canopy(28)+canopy(128)<left+right);
+    assert(model->material(72,28,0) && model->material(72,128,0));
     assert(world.support.landed>3000);
     assert(objective.find("выполнено")!=std::string::npos);
     float rest=world.player.z;
@@ -376,7 +397,7 @@ int main() {
         "x=2 function init() SetWalkSpeed(11) end function tick(dt) SetGravityScale(x) end");
     call("tick",.1);
     assert(world.walkSpeed==11 && world.sun==3 && world.gravity==2);
-    for (auto s:{"SetFogScale(0/0)","SetGravityScale(0)","SetFinish(1,9)","SetStart(-1,0,0)","while true do end","os.execute('test')","local a={} while true do a={a,a,a,a,a,a,a,a} end","\033Lua"}) {
+    for (auto s:{"SetImpactStrength(1,-1)","SetImpactStrength(300,1)","SetFogScale(0/0)","SetGravityScale(0)","SetFinish(1,9)","SetStart(-1,0,0)","while true do end","os.execute('test')","local a={} while true do a={a,a,a,a,a,a,a,a} end","\033Lua"}) {
         try {start(vox,s); assert(false);} catch(const std::runtime_error&) {}
     }
     stop();
@@ -414,8 +435,8 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_org_opentd_beta_Home_run(
         call("tick",dt);
         jint stats[]={model->width(),model->height(),model->depth(),removed,int(world.surface.size()),
             world.support.active(),int(world.support.bodies.size())-1,world.support.impacts,
-            int(world.support.peakSpin*1000),world.support.discarded};
-        env->SetIntArrayRegion(frame,0,10,stats);
+            int(world.support.peakSpin*1000),world.support.discarded,world.support.broken,world.support.fractured};
+        env->SetIntArrayRegion(frame,0,12,stats);
         return output(env,objective);
     } catch (const std::exception& e) {
         stop();

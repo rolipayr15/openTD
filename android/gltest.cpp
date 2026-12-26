@@ -27,6 +27,8 @@ int main(int argc,char** argv) {
     World w;
     for(int id:{6,10,11,13,19,26,29}) w.finish[id]=1;
     w.finish[38]=2;w.finish[27]=3;w.finish[28]=4;
+    w.support.strength[12]=4;
+    for(int id:{16,30,31,32})w.support.strength[id]=1.8f;
     w.support.bearing=41; w.support.scan(v,w.finish);
     w.playerSize=1.5f; w.customStart=true; w.startPoint={10,78,4}; w.scale=4; w.tool=1; w.spawn(v); c.eye=w.player*w.scale;w.rebuild(v);
     gpu.draw(w,c,800,360);
@@ -68,7 +70,10 @@ int main(int argc,char** argv) {
     };
     snapshot(0);
     cut(40);
-    for(int i=0;i<48;i++)w.advance(v,1.f/60,{});
+    for(int i=0;i<48;i++){
+        w.advance(v,1.f/60,{});
+        if(i==32)snapshot(4);
+    }
     snapshot(1);
     auto updates=gpu.shadowUpdates;
     w.advance(v,.016,{});
@@ -77,6 +82,9 @@ int main(int argc,char** argv) {
     cut(112);
     for(int i=0;i<90;i++)w.advance(v,1.f/60,{});
     snapshot(3);
+    assert(w.support.broken>0 && !w.pieces.empty() && w.pieces.size()<=256);
+    // Isolate the subsequent hand-tool test from collision debris.
+    w.pieces.clear();
     c=Camera(v,-.65,.35,1.87);
     Hit hit=trace(v,c.eye,c.forward);
     assert(hit.id && v.erase(hit.cell[0],hit.cell[1],hit.cell[2]));

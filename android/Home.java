@@ -47,7 +47,7 @@ public class Home extends Activity {
         enhanced=getPreferences(MODE_PRIVATE).getBoolean("enhanced",true);
         status=new TextView(this);
         journal=new File(getFilesDir(),"beta.log");
-        log("openTD 0.8.0-dev / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
+        log("openTD 0.8.0-beta.1 / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
         category=b==null?0:b.getInt("tab",0);
     }
     protected void onSaveInstanceState(Bundle state){
@@ -404,9 +404,10 @@ public class Home extends Activity {
             status.setText(text);
             if(board.frame[3]>0) log("objective changed removed="+board.frame[3]);
         }
-        if(board.frame[7]!=board.lastImpact || board.frame[5]==0 && board.inMotion) {
+        if(board.frame[10]!=board.lastBroken || board.frame[7]!=board.lastImpact || board.frame[5]==0 && board.inMotion) {
             log("physics bodies="+board.frame[6]+" impacts="+board.frame[7]+" peakSpinMilliRad="+board.frame[8]
-                +" moving="+board.frame[5]+" culled="+board.frame[9]);
+                +" moving="+board.frame[5]+" culled="+board.frame[9]+" broken="+board.frame[10]+" rebuilds="+board.frame[11]);
+            board.lastBroken=board.frame[10];
             board.lastImpact=board.frame[7];
         }
         board.inMotion=board.frame[5]>0;
@@ -460,9 +461,9 @@ public class Home extends Activity {
         super.onDestroy();
     }
     class Board extends GLSurfaceView implements GLSurfaceView.Renderer {
-        int lastImpact;
+        int lastImpact,lastBroken;
         boolean inMotion;
-        final int[] frame=new int[10];
+        final int[] frame=new int[12];
         final float[] input=new float[17];
         final int slop=ViewConfiguration.get(Home.this).getScaledTouchSlop();
         final ScaleGestureDetector pinch;

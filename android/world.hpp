@@ -192,10 +192,46 @@ struct World {
             } else p=q;
         }
     }
+    float damageDelay=0;
+    bool damagePending=false;
     void advance(Volume& v,float dt,V motion,bool low=false) {
         dt=std::clamp(dt,0.f,.08f);
         skyTime=sky==3?skyTime+dt:0;
-        support.advance(v,dt,scale*gravity*userGravity);
+        support.advance(v,dt,scale,gravity*userGravity,finish);
+        if(!support.chipped.empty()){
+            int w=v.width(),h=v.height();
+            for(auto chip:support.chipped){
+                int k=chip.index;
+                V q{k%w+.5f,k/w%h+.5f,k/(w*h)+.5f};
+                const auto& parent=support.bodies[support.owner(k)];
+                V p=parent.point(q);
+                // Bias fragments sideways, away from the crushing surfaces.
+                V side=unit(cross(chip.normal,std::abs(chip.normal.z)>.8f?V{1,0,0}:V{0,0,1}));
+                V up=cross(chip.normal,side);
+                for(int n=0;n<3;n++){
+                    float angle=k*.013f+n*2.0944f;
+                    V dir=side*std::cos(angle)+up*std::sin(angle);
+                    float kick=std::min(22.f,chip.speed*.46f);
+                    V velocity=dir*kick+chip.normal*(kick*.2f)+V{0,0,kick*.42f}
+                        +limitLength(parent.speedAt(p),12)*.4f;
+                    if(pieces.size()>=256)pieces.erase(pieces.begin());
+                    pieces.push_back({{p+dir*.42f,n==0?.58f:.32f,v.color(chip.material),1},
+                        velocity,1.4f+n*.25f,.31f});
+                }
+            }
+            damagePending=true;
+            support.chipped.clear();
+        }
+        // The narrow phase already ignores erased cells. Coalesce successive
+        // hits for up to 50 ms before splitting bodies and rebuilding the mesh.
+        damageDelay=std::max(0.f,damageDelay-dt);
+        if(damagePending && (damageDelay==0 || !support.active())){
+            damagePending=false;
+            damageDelay=.05f;
+            ++support.fractured;
+            support.scan(v,finish);
+            rebuild(v);
+        }
         while(dt>0) {
             float t=std::min(dt,1.f/120);
             dt-=t;

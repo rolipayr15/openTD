@@ -231,6 +231,15 @@ for x,y,direction in ((9,44,1),(24,107,-1)):
     box(x-1,y+direction*7-1,29,4,4,1,6)
     box(x,y+direction*7,28,2,2,1,3)
 
+# Two young trees below the outer beams, separated from the deck by air.
+for y in (28,128):
+    box(40,y,4,2,2,21,12)
+    for z,r in ((20,2),(21,3),(22,3),(23,3),(24,2),(25,2),(26,1),(27,1),(28,0)):
+        for i in range(-r,r+1):
+            for j in range(-r,r+1):
+                if i*i+j*j<=r*r and (40+i,y+j,z) not in blocks:
+                    blocks[40+i,y+j,z]=rng.choice((16,30,31,32))
+
 cells=[bytes((x+32,y,z,c)) for (x,y,z),c in blocks.items()]
 colors=b''.join(c.to_bytes(3,'big')+bytes([255]) for c in palette).ljust(1024,bytes(1))
 size=chunk(b'SIZE',struct.pack('<III',256,156,88))
@@ -240,6 +249,11 @@ with ZipFile('bridge.zip','w',ZIP_DEFLATED) as out:
     out.writestr('info.txt','name = Виадук\nauthor = openTD\ndescription = Перережь одну опору, посмотри на наклон пролёта и выбей вторую.')
     out.writestr('main.xml','<scene><vox file="MOD/bridge.vox"/><script file="MOD/main.lua"/></scene>')
     out.writestr('main.lua','''SetBearing(41)
+SetImpactStrength(12,4)
+SetImpactStrength(16,1.8)
+SetImpactStrength(30,1.8)
+SetImpactStrength(31,1.8)
+SetImpactStrength(32,1.8)
 SetGridScale(4)
 SetPlayerSize(1.5)
 SetStart(10,78,4)
