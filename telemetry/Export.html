@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; connect-src 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenTD Probe · Экспорт отчёта</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0d1721;color:#e7f2fb;font:17px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:6vh auto;padding:24px}header{color:#7aebc4;font-weight:700;letter-spacing:2px;font-size:14px}
+h1{font-size:clamp(28px,5vw,44px);line-height:1.15;margin:15px 0}
+section{padding:24px;border:1px solid #365064;border-radius:18px;background:#142533;margin:24px 0}
+li{margin:14px 0}kbd{background:#304555;padding:2px 7px;border-radius:5px}
+button,a{display:inline-block;background:#7aebc4;color:#09241e;border:0;padding:12px 19px;border-radius:9px;font:inherit;font-weight:650;cursor:pointer;text-decoration:none}
+#stop{background:#324a5b;color:white}progress{width:100%;height:14px;accent-color:#7aebc4;margin:16px 0}
+small,p{color:#b7cddd}small{display:block;margin:12px 0} [hidden]{display:none}
+</style></head>
+<body><main>
+<header>OPENTD &nbsp; / &nbsp; PROBE 02</header>
+<h1>Экспорт игрового журнала</h1>
+<p>Страница считывает код из выбранного окна. Изображение обрабатывается локально. В файл попадают только текстовые данные мода.</p>
+<ol>
+<li>В оконном режиме игры начни запись клавишей <kbd>K</kbd>. Заверши её повторным нажатием.</li>
+<li>Нажми <kbd>O</kbd> в игре. Появится меняющаяся таблица с розовой рамкой. Если ты чувствителен к мерцанию, пропусти этот режим.</li>
+<li>Выбери окно игры ниже. Оставь его и страницу видимыми до завершения. Пропущенные части принимаются на следующем круге.</li>
+</ol>
+<section>
+<div role="status" id="status">Готов к приёму</div>
+<progress id="progress" value="0" max="1"></progress>
+<div><button id="start">Выбрать окно игры</button> <button id="stop" hidden>Остановить</button> <a id="save" hidden>Скачать журнал</a></div>
+<small id="hint">Подойдёт актуальный Chrome или Edge на ПК. Звук не записывается.</small>
+</section>
+<p>После приёма вернись в игру и нажми <kbd>O</kbd> для выхода из экспорта. Перед отправкой можно открыть файл в текстовом редакторе.</p>
+</main>
+<script>
+// SPDX-License-Identifier: GPL-3.0-only
+"use strict";
+const $=id=>document.getElementById(id);
+const video=document.createElement("video"),canvas=document.createElement("canvas");
+const ctx=canvas.getContext("2d",{willReadFrequently:true});
+video.muted=true;
+let stream,timer,pages,session,expected,download,missed=0;
+
+function decode(p,w,h){
+  let x0=w,x1=-1,y0=h,y1=-1;
+  for(let y=0;y<h;y+=2){
+    for(let x=0;x<w;x+=2){
+      const i=4*(y*w+x);
+      if(p[i]>165 && p[i+1]<105 && p[i+2]>165){
+        x0=Math.min(x,x0);x1=Math.max(x,x1);
+        y0=Math.min(y,y0);y1=Math.max(y,y1);
+      }
+    }
+  }
+  const dx=(x1-x0+2)/132,dy=(y1-y0+2)/68;
+  if(dx<3 || dy<3 || Math.abs(dx/dy-1)>.05) return;
+  let bytes="";
+  for(let y=0;y<64;y++){
+    const row=Math.floor(y0-.5+(y+2.5)*dy);
+    for(let b=0;b<16;b++){
+      let v=0;
+      for(let bit=0;bit<8;bit++){
+        const col=Math.floor(x0-.5+(8*b+bit+2.5)*dx);
+        v=2*v+(p[(row*w+col)*4+1]>127?1:0);
+      }
+      bytes+=String.fromCharCode(v);
+    }
+    if(!y && !bytes.startsWith("OTP2"))return;
+  }
+  const head=bytes.slice(0,32);
+  if(!/^OTP2[0-9]{28}$/.test(head))return;
+  const id=head.slice(4,10),index=+head.slice(10,14),count=+head.slice(14,18),n=+head.slice(18,22);
+  if(index<1 || index>count || count>272 || n<1 || n>992 || (index<count && n!==992))return;
+  const data=bytes.slice(32,32+n);
+  if(/[^\x20-\x7e\n]/.test(data))return;
+  let a=1,b=0;
+  for(const c of head.slice(0,22)+data){a=(a+c.charCodeAt(0))%65521;b=(b+a)%65521}
+  if(a!==+head.slice(22,27) || b!==+head.slice(27))return;
+  return {id,index,count,data};
+}
+function stop(){
+  clearInterval(timer);
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=null;video.srcObject=null;canvas.width=0;
+  $("start").hidden=false;$("stop").hidden=true;
+}
+function accept(part){
+  const {id,index,count,data}=part;
+  if(!session){session=id;expected=count}
+  if(id!==session || expected!==count || (pages.has(index)&&pages.get(index)!==data)){
+    stop();$("status").textContent="Запись изменилась. Выбери окно заново.";return;
+  }
+  pages.set(index,data);
+  $("progress").max=count;$("progress").value=pages.size;
+  $("status").textContent="Принято частей "+pages.size+" из "+count;
+  if(pages.size!==count)return;
+  stop();
+  let text="";
+  for(let i=1;i<=count;i++)text+=pages.get(i);
+  if(!text.startsWith("OpenTD Probe 2 |")){$("status").textContent="Формат отчёта не распознан";return}
+  download=URL.createObjectURL(new Blob([text],{type:"text/plain;charset=utf-8"}));
+  $("save").href=download;$("save").download="OpenTD-Probe-"+id+".txt";$("save").hidden=false;
+  $("status").textContent=text.endsWith("END complete\n")?"Журнал готов":text.endsWith("END detail_limit\n")?"Журнал готов. Достигнут лимит детализации.":"Получена промежуточная копия";
+  $("hint").textContent="Все части прошли проверку. Захват окна остановлен.";
+}
+function scan(){
+  if(!stream || video.readyState<2)return;
+  const scale=Math.min(1,1600/video.videoWidth,1100/video.videoHeight);
+  const w=Math.round(video.videoWidth*scale),h=Math.round(video.videoHeight*scale);
+  if(w!==canvas.width || h!==canvas.height){canvas.width=w;canvas.height=h}
+  ctx.drawImage(video,0,0,w,h);
+  const part=decode(ctx.getImageData(0,0,w,h).data,w,h);
+  if(part){missed=0;accept(part)}
+  else if(++missed>60)$("hint").textContent="Проверь, что в окне видна вся розовая рамка. Увеличь окно игры и оставь вкладку открытой.";
+}
+$("stop").onclick=()=>{stop();$("status").textContent="Приём остановлен"};
+$("start").onclick=async()=>{
+  if(!navigator.mediaDevices?.getDisplayMedia){$("status").textContent="Открой файл локально в Chrome или Edge на ПК.";return}
+  if(download)URL.revokeObjectURL(download);
+  $("save").hidden=true;$("start").hidden=true;$("progress").value=0;
+  pages=new Map();session=null;missed=0;
+  try{
+    stream=await navigator.mediaDevices.getDisplayMedia({video:{displaySurface:"window",frameRate:{ideal:15}},audio:false});
+    const track=stream.getVideoTracks()[0];
+    const kind=track.getSettings().displaySurface;
+    if(kind && kind!=="window"){stop();$("status").textContent="Выбери отдельное окно игры.";return}
+    track.onended=$("stop").onclick;
+    video.srcObject=stream;await video.play();
+    $("stop").hidden=false;$("status").textContent="Ожидаю код из игры";
+    $("hint").textContent="Приём остановится автоматически, когда соберутся все части.";
+    timer=setInterval(scan,70);
+  }catch(e){stop();$("status").textContent="Окно недоступно или выбор отменён."}
+};
+window.addEventListener("pagehide",stop);
+</script></body></html>

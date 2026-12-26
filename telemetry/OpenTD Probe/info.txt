@@ -1,3 +1,3 @@
 name = OpenTD Probe
 author = openTD
-description = Single player movement and environment measurements. K starts or stops. L shows the local report. Page Up / Page Down change pages. No network.
+description = Single player movement and environment measurements. K starts or stops. L shows the local report. O shows export frames. Page Up / Page Down change pages. No network.
