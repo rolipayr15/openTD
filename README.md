@@ -22,7 +22,7 @@ g++ -std=c++17 -Wall -Wextra -Werror volume.cpp test.cpp -o /tmp/opentd-test
 
 ## Android 0.3.0-beta.1
 
-[Скачать подписанный APK](https://github.com/rolipayr15/openTD/releases/download/v0.3.0-beta.1/openTD-0.3.0-beta.1.apk) • ARM64, Android 7+, OpenGL ES 3.0.
+[Скачать подписанный APK](https://raw.githubusercontent.com/rolipayr15/openTD/v0.3.0-beta.1/dist/openTD-0.3.0-beta.1.apk) • ARM64, Android 7+, OpenGL ES 3.0.
 
 Пакет org.opentd.beta. Версия 0.1 использовала одноразовую подпись. Перед переходом сохраните журнал и исходные ZIP, затем удалите 0.1. Локальные данные этой версии будут удалены. Версия 0.2 была отдельным экспериментальным пакетом. С 0.3 используем один ключ. Его отпечаток указан в [AGENTS.md](AGENTS.md).
 
