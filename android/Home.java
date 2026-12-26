@@ -25,7 +25,10 @@ public class Home extends Activity {
     native byte[] run(byte[] vox, byte[] lua, int[] frame, float[] touch, double dt);
     native String render(int w,int h,float[] input,float dt,boolean init);
     static final int BG=0xff101923, MINT=0xff73ebc2, SOFT=0xffb5c8dc;
-    LinearLayout page;
+    Launcher launcher;
+    int category;
+    final java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
+    java.util.concurrent.Future<?> indexing;
     TextView status;
     Board board;
     File journal;
@@ -43,78 +46,48 @@ public class Home extends Activity {
         super.onCreate(b);
         enhanced=getPreferences(MODE_PRIVATE).getBoolean("enhanced",true);
         journal=new File(getFilesDir(),"beta.log");
-        log("openTD 0.7.0-beta.1 / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
-        menu();
+        log("openTD 0.8.0-dev / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
+        category=b==null?0:b.getInt("tab",0);
     }
-    void layout() {
-        page=new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(20),dp(16),dp(20),dp(16));
-        page.setBackgroundColor(BG);
-        ScrollView view=new ScrollView(this);
-        view.setBackgroundColor(BG);
-        view.addView(page);
-        setContentView(view);
+    protected void onSaveInstanceState(Bundle state){
+        state.putInt("tab",category);
+        super.onSaveInstanceState(state);
     }
-    TextView label(String text,int size,int color) {
-        TextView t=new TextView(this);
-        t.setText(text); t.setTextSize(size); t.setTextColor(color);
-        t.setPadding(0,dp(6),0,dp(6));
-        page.addView(t);
-        return t;
+    boolean allowed(){
+        return Build.VERSION.SDK_INT>=30?Environment.isExternalStorageManager():
+            checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)==android.content.pm.PackageManager.PERMISSION_GRANTED;
     }
-    void button(String text,View.OnClickListener action) {
-        Button b=new Button(this);
-        b.setAllCaps(false); b.setText(text);
-        b.setTextColor(MINT); b.setBackgroundColor(0xff203342);
-        b.setOnClickListener(action);
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
-        lp.topMargin=dp(8); page.addView(b,lp);
+    void permission(){
+        if(Build.VERSION.SDK_INT<30){
+            if(!allowed())requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE},8);
+            else refresh();
+            return;
+        }
+        try{
+            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                android.net.Uri.parse("package:"+getPackageName())));
+        }catch(ActivityNotFoundException e){
+            try{startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));}
+            catch(ActivityNotFoundException ex){error(ex);}
+        }
     }
-    String graphicsLabel() {
+    public void onRequestPermissionsResult(int code,String[] names,int[] results){
+        super.onRequestPermissionsResult(code,names,results);
+        if(code==8 && board==null)refresh();
+    }
+    void refresh(){
+        if(indexing!=null)indexing.cancel(true);
+        launcher=new Launcher(this);
+        indexing=worker.submit(launcher::index);
+    }
+    String graphicsLabel(){
         return enhanced?"Графика  ·  Отражения и свечение":"Графика  ·  Без постобработки";
     }
-    void menu() {
-        if(board!=null) { board.removeCallbacks(clock); board.onPause(); }
+    void menu(){
+        if(board!=null){board.removeCallbacks(clock);board.onPause();}
         board=null;
         run(null,null,null,null,0);
-        layout();
-        label("openTD   /   BETA 07   /   GLES 3",15,MINT);
-        label("Мои сценарии",30,Color.WHITE);
-        button("＋  Импорт ZIP",v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
-            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),1));
-        button("＋  Найти моды в папке",v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),3));
-        button("Сохранить журнал",v->startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
-            .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"openTD.log"),2));
-        button(graphicsLabel(),v->{
-            enhanced=!enhanced;
-            getPreferences(MODE_PRIVATE).edit().putBoolean("enhanced",enhanced).apply();
-            ((Button)v).setText(graphicsLabel());
-        });
-        status=label("Файлы остаются на устройстве",14,SOFT);
-        card(null,"bridge.zip");
-        card(null,"beacon.zip");
-        File[] files=getFilesDir().listFiles((dir,name)->name.endsWith(".zip"));
-        if(files!=null) for(File f:files) card(f,null);
-    }
-    InputStream source(File f,String asset)throws IOException {
-        return f==null?getAssets().open(asset):new FileInputStream(f);
-    }
-    void card(File f,String asset) {
-        try(InputStream in=source(f,asset)) {
-            Mod m=new Mod(in);
-            label(m.name,22,Color.WHITE);
-            label(m.author+"  /  "+(f==null?"Встроенный":"Локальный")+"\n"+m.desc,15,SOFT);
-            if(m.vox!=null){
-                button("▶  Запустить",v->play(f,asset));
-                button("Настроить сцену",v->settings(f==null?asset:f.getName()));
-            } else if(f!=null) {
-                boolean on=enabled().contains(f.getName());
-                button(on?"Скрипт включён  ·  Отключить":"Включить для всех сцен",v->toggle(f,!on));
-            }
-        } catch(Exception e) { error(e); }
-        if(f!=null) button("Удалить",v->new AlertDialog.Builder(this).setMessage("Удалить этот мод?")
-            .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,i)->{if(f.delete())toggle(f,false);}).show());
+        refresh();
     }
     void error(Exception e) {
         String s=e.getClass().getSimpleName()+" • "+e.getMessage();
@@ -212,6 +185,7 @@ public class Home extends Activity {
     void importMods(Catalog c,List<String> paths) {
         if(scanning)return;
         scanning=true;
+        final int tab=category;
         status.setText("Импорт…");
         new Thread(()->{
             StringBuilder errors=new StringBuilder();
@@ -221,7 +195,7 @@ public class Home extends Activity {
                 byte[] zip=Catalog.pack(m.info,m.vox,m.lua);
                 if(zip.length>budget)throw new IOException("Лимит одного импорта 32 МиБ");
                 budget-=zip.length;
-                saveMod(zip);
+                saveMod(zip,tab);
                 ok++;
             } catch(Exception e){
                 errors.append(path).append(" — ").append(e.getMessage()).append('\n');
@@ -237,11 +211,13 @@ public class Home extends Activity {
             });
         },"openTD-import").start();
     }
-    void saveMod(byte[] zip)throws IOException {
+    void saveMod(byte[] zip,int tab)throws IOException {
         File tmp=File.createTempFile("import",".tmp",getFilesDir());
         try {
             try(FileOutputStream file=new FileOutputStream(tmp)){file.write(zip);}
-            if(!tmp.renameTo(new File(getFilesDir(),UUID.randomUUID()+".zip")))throw new IOException("Ошибка записи");
+            String file=UUID.randomUUID()+".zip";
+            if(!tmp.renameTo(new File(getFilesDir(),file)))throw new IOException("Ошибка записи");
+            getPreferences(MODE_PRIVATE).edit().putInt("tab/"+file,tab).apply();
         } finally {tmp.delete();}
         log("ZIP imported "+zip.length);
     }
@@ -303,13 +279,6 @@ public class Home extends Activity {
     Set<String> enabled(){
         return new TreeSet<>(getPreferences(MODE_PRIVATE).getStringSet("addons",Collections.emptySet()));
     }
-    void toggle(File file,boolean on){
-        Set<String> active=enabled();
-        if(on)active.add(file.getName());else active.remove(file.getName());
-        if(active.size()>8){status.setText("До 8 активных скриптов");return;}
-        getPreferences(MODE_PRIVATE).edit().putStringSet("addons",active).apply();
-        menu();
-    }
     void settings(String key){
         SharedPreferences prefs=getPreferences(MODE_PRIVATE);
         LinearLayout box=new LinearLayout(this);
@@ -346,21 +315,12 @@ public class Home extends Activity {
                 e.apply();
             }).show();
     }
-    void play(File f,String asset) {
-        try(InputStream in=source(f,asset)) {
-            Mod m=new Mod(in);
-            ByteArrayOutputStream scripts=new ByteArrayOutputStream();
-            scripts.write(m.lua);
-            for(String file:enabled())try(InputStream src=new FileInputStream(new File(getFilesDir(),file))){
-                Mod add=new Mod(src);
-                scripts.write(0);
-                scripts.write(add.lua);
-                log("addon "+add.name);
-            }
-            m.lua=scripts.toByteArray();
+    void play(Mod m,String key) {
+        try {
+            launcher=null;
             log("start vox="+m.vox.length+" lua="+m.lua.length);
             board=new Board();
-            String key=f==null?asset:f.getName();
+
             for(int i=0;i<3;i++)board.input[14+i]=getPreferences(MODE_PRIVATE).getInt(key+i,100)/100f;
             FrameLayout viewport=new FrameLayout(this);
             viewport.setMotionEventSplittingEnabled(true);
@@ -482,11 +442,20 @@ public class Home extends Activity {
     }
     public void onResume() {
         super.onResume();active=true;
-        if(board!=null) {board.onResume();board.post(clock);}
+        if(board!=null) {board.onResume();board.post(clock);return;}
+        refresh();
+        SharedPreferences prefs=getPreferences(MODE_PRIVATE);
+        if(!allowed() && !prefs.getBoolean("asked",false)){
+            prefs.edit().putBoolean("asked",true).apply();
+            new AlertDialog.Builder(this).setTitle("Папка openTD")
+                .setMessage("Для создания папок и поиска модов в корне внутреннего накопителя Android запрашивает доступ ко всем файлам. Менеджер сканирует только openTD. Без разрешения доступны встроенные карты и ручной импорт через настройки.")
+                .setNegativeButton("Позже",null).setPositiveButton("Открыть доступ",(a,b)->permission()).show();
+        }
     }
     public void onBackPressed() {if(board!=null) menu();else super.onBackPressed();}
     protected void onDestroy() {
         if(board!=null) { board.removeCallbacks(clock);board=null;run(null,null,null,null,0); }
+        worker.shutdownNow();
         super.onDestroy();
     }
     class Board extends GLSurfaceView implements GLSurfaceView.Renderer {

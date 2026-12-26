@@ -4,8 +4,24 @@ import java.io.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 public class CatalogTest {
+    static class ListVisitor implements Library.Visitor {
+        String ok="",bad="";
+        public void entry(int i,File f,Catalog c,String p){ok+=i;}
+        public void problem(int i,String p,Exception e){bad+=i;}
+    }
     static Catalog.Source file(String text){return ()->new ByteArrayInputStream(text.getBytes(UTF_8));}
     public static void main(String[] args)throws Exception{
+        java.nio.file.Path disk=java.nio.file.Files.createTempDirectory("opentd");
+        ListVisitor v=new ListVisitor();
+        Library.scan(disk.toFile(),v);
+        for(String dir:Library.DIRS)assert disk.resolve("openTD/"+dir).toFile().isDirectory();
+        java.nio.file.Path folder=java.nio.file.Files.createDirectories(disk.resolve("openTD/characters/example"));
+        java.nio.file.Files.write(folder.resolve("main.lua"),new byte[0]);
+        java.nio.file.Files.write(disk.resolve("openTD/guns/test.ZIP"),Catalog.pack(new byte[0],null,new byte[0]));
+        java.nio.file.Files.write(disk.resolve("openTD/maps/bad.zip"),new byte[0]);
+        java.nio.file.Files.createSymbolicLink(disk.resolve("openTD/other/link"),folder);
+        Library.scan(disk.toFile(),v);
+        assert v.ok.equals("12") && v.bad.equals("04");
         Catalog c=new Catalog();
         c.add("Game.exe",()->{throw new AssertionError();});
         c.add("mods/A/MAIN.XML",file(""));
