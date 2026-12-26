@@ -214,7 +214,7 @@ final class Launcher {
                 LinearLayout row=new LinearLayout(h);
                 row.setBackground(box());row.setGravity(Gravity.CENTER_VERTICAL);
                 row.setPadding(dp(7),dp(4),dp(5),dp(4));
-                row.setMinimumHeight(dp(48));
+
                 cell.addView(row,-1,-2);
                 TextView title=text(item.name+"  /  Автор: "+item.author,.021f);
                 title.setGravity(Gravity.CENTER_VERTICAL);
@@ -223,8 +223,10 @@ final class Launcher {
                 boolean on=active.contains(item.id);
                 TextView action=text(item.scene?"Играть":on?"Отключить":"Включить",item.scene?.021f:.016f);
                 action.setTypeface(Typeface.DEFAULT_BOLD);action.setBackground(box());
-                action.setOnClickListener(v->activate(item,on));
-                row.addView(action,dp(Math.max(96,Math.min(185,width/8))),dp(36));
+                FrameLayout hit=new FrameLayout(h);
+                hit.setOnClickListener(v->activate(item,on));
+                hit.addView(action,new FrameLayout.LayoutParams(-1,dp(36),Gravity.CENTER));
+                row.addView(hit,dp(Math.max(96,Math.min(185,width/8))),dp(48));
                 return cell;
             }
         });
@@ -242,6 +244,7 @@ final class Launcher {
         d.show();
     }
     void activate(Item item,boolean on){
+        if(loading || h.launcher!=this)return;
         if(!on && item.id.startsWith("shared-") && !prefs.getBoolean("trusted/"+item.id,false)){
             new AlertDialog.Builder(h).setTitle(item.name)
                 .setMessage(item.path+"\n\nЯ имею право использовать эти файлы и доверяю этому моду. Скрипты могут менять поведение игры.")
@@ -257,7 +260,6 @@ final class Launcher {
             if(active.size()>8){status.setText("До 8 активных скриптов");return;}
             prefs.edit().putStringSet("addons",active).apply();show();return;
         }
-        if(loading)return;
         loading=true;status.setText("Загрузка…");
         h.worker.submit(()->{
             try{

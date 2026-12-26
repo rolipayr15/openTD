@@ -24,7 +24,7 @@ public class Home extends Activity {
     static { System.loadLibrary("opentd"); }
     native byte[] run(byte[] vox, byte[] lua, int[] frame, float[] touch, double dt);
     native String render(int w,int h,float[] input,float dt,boolean init);
-    static final int BG=0xff101923, MINT=0xff73ebc2, SOFT=0xffb5c8dc;
+    static final int MINT=0xff73ebc2;
     Launcher launcher;
     int category;
     final java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -45,6 +45,7 @@ public class Home extends Activity {
     public void onCreate(Bundle b) {
         super.onCreate(b);
         enhanced=getPreferences(MODE_PRIVATE).getBoolean("enhanced",true);
+        status=new TextView(this);
         journal=new File(getFilesDir(),"beta.log");
         log("openTD 0.8.0-dev / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
         category=b==null?0:b.getInt("tab",0);
@@ -111,7 +112,7 @@ public class Home extends Activity {
             } else if(request==2) {
                 try(OutputStream out=getContentResolver().openOutputStream(data.getData());
                     InputStream in=new FileInputStream(journal)) {out.write(read(in,1<<20));}
-                status.setText("Журнал сохранён");
+                Toast.makeText(this,"Журнал сохранён",Toast.LENGTH_SHORT).show();
             }
         } catch(Exception e) { error(e); }
     }
@@ -205,7 +206,7 @@ public class Home extends Activity {
             runOnUiThread(()->{
                 scanning=false;
                 if(isDestroyed() || isFinishing() || board!=null)return;
-                menu();status.setText(result);
+                menu();Toast.makeText(this,result,Toast.LENGTH_SHORT).show();
                 if(errors.length()>0)new AlertDialog.Builder(this).setTitle(result)
                     .setMessage(errors.toString()).setPositiveButton("Закрыть",null).show();
             });
