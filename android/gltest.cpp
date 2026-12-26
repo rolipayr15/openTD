@@ -5,7 +5,7 @@
 #include <fstream>
 #include <iostream>
 using namespace view3d;
-int main() {
+int main(int argc,char** argv) {
     auto display=eglGetDisplay(EGL_DEFAULT_DISPLAY);
     assert(eglInitialize(display,nullptr,nullptr));
     EGLConfig cfg;
@@ -27,6 +27,7 @@ int main() {
     World w;
     for(int id:{6,10,11,13,19,26,29}) w.finish[id]=1;
     w.finish[38]=2;w.finish[27]=3;w.finish[28]=4;
+    w.support.bearing=41; w.support.scan(v,w.finish);
     w.playerSize=1.5f; w.customStart=true; w.startPoint={10,78,4}; w.scale=4; w.tool=1; w.spawn(v); c.eye=w.player*w.scale;w.rebuild(v);
     gpu.draw(w,c,800,360);
     unsigned char pixels[360][800][4];
@@ -50,6 +51,32 @@ int main() {
     w.flash=true;
     for(int i:{0,1,2}) {w.tool=i;w.swing=.5;gpu.draw(w,c,800,360);}
     w.tool=-1;
+    w.flash=false;w.sky=0;
+    auto snapshot=[&](int frame){
+        gpu.draw(w,c,800,360);
+        if(argc<2)return;
+        glReadPixels(0,0,800,360,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+        std::ofstream out(std::string(argv[1])+std::to_string(frame)+".ppm",std::ios::binary);
+        out<<"P6\n800 360\n255\n";
+        for(int y=359;y>=0;y--)for(auto& p:pixels[y])out.write((char*)p,3);
+    };
+    auto cut=[&](int y){
+        for(int i=0;i<4;i++)for(int j=0;j<4;j++)for(int z=11;z<=22;z++)
+            v.erase(80+i,y+j,z);
+        w.support.scan(v,w.finish,V{80,y+2.f,16},{1,0,0},2800);
+        w.rebuild(v);
+    };
+    snapshot(0);
+    cut(40);
+    for(int i=0;i<48;i++)w.advance(v,1.f/60,{});
+    snapshot(1);
+    auto updates=gpu.shadowUpdates;
+    w.advance(v,.016,{});
+    snapshot(2);
+    assert(gpu.shadowUpdates>updates);
+    cut(112);
+    for(int i=0;i<90;i++)w.advance(v,1.f/60,{});
+    snapshot(3);
     c=Camera(v,-.65,.35,1.87);
     Hit hit=trace(v,c.eye,c.forward);
     assert(hit.id && v.erase(hit.cell[0],hit.cell[1],hit.cell[2]));

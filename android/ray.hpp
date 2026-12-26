@@ -9,6 +9,7 @@ using opentd::Volume;
 struct V {
     float x,y,z;
     float operator[](int a) const { return a==0?x:a==1?y:z; }
+    V operator-(V b) const {return {x-b.x,y-b.y,z-b.z};}
     V operator+(V b) const {return {x+b.x,y+b.y,z+b.z};}
     V operator*(float s) const {return {x*s,y*s,z*s};}
 };
@@ -18,7 +19,7 @@ struct Hit {
 };
 
 // Clip against the model, then advance between grid planes in ray order.
-inline Hit trace(const Volume& v,V o,V d) {
+inline Hit trace(const Volume& v,V o,V d,const unsigned char* owners=nullptr,int owner=0) {
     const int size[]={v.width(),v.height(),v.depth()};
     float end=1e20f, next[3],delta[3];
     int step[3];
@@ -44,6 +45,7 @@ inline Hit trace(const Volume& v,V o,V d) {
     }
     while(true) {
         h.id=v.material(h.cell[0],h.cell[1],h.cell[2]);
+        if(owners && owners[(h.cell[2]*v.height()+h.cell[1])*v.width()+h.cell[0]]!=owner) h.id=0;
         if(h.id) { h.sign=-step[h.axis]; return h; }
         h.t=std::min({next[0],next[1],next[2]});
         if(h.t>=end) return {};

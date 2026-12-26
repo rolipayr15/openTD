@@ -2,6 +2,8 @@
 package org.opentd.beta;
 
 import android.app.*;
+import android.provider.DocumentsContract;
+import android.provider.DocumentsContract.Document;
 import android.content.*;
 import android.graphics.*;
 import android.os.*;
@@ -41,7 +43,7 @@ public class Home extends Activity {
         super.onCreate(b);
         enhanced=getPreferences(MODE_PRIVATE).getBoolean("enhanced",true);
         journal=new File(getFilesDir(),"beta.log");
-        log("openTD 0.6.0-beta.1 / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
+        log("openTD 0.7.0-beta.1 / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
         menu();
     }
     void layout() {
@@ -77,10 +79,11 @@ public class Home extends Activity {
         board=null;
         run(null,null,null,null,0);
         layout();
-        label("openTD   /   BETA 06   /   GLES 3",15,MINT);
+        label("openTD   /   BETA 07   /   GLES 3",15,MINT);
         label("Мои сценарии",30,Color.WHITE);
         button("＋  Импорт ZIP",v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),1));
+        button("＋  Найти моды в папке",v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),3));
         button("Сохранить журнал",v->startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
             .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"openTD.log"),2));
         button(graphicsLabel(),v->{
@@ -102,10 +105,16 @@ public class Home extends Activity {
             Mod m=new Mod(in);
             label(m.name,22,Color.WHITE);
             label(m.author+"  /  "+(f==null?"Встроенный":"Локальный")+"\n"+m.desc,15,SOFT);
-            button("▶  Запустить",v->play(f,asset));
+            if(m.vox!=null){
+                button("▶  Запустить",v->play(f,asset));
+                button("Настроить сцену",v->settings(f==null?asset:f.getName()));
+            } else if(f!=null) {
+                boolean on=enabled().contains(f.getName());
+                button(on?"Скрипт включён  ·  Отключить":"Включить для всех сцен",v->toggle(f,!on));
+            }
         } catch(Exception e) { error(e); }
         if(f!=null) button("Удалить",v->new AlertDialog.Builder(this).setMessage("Удалить этот мод?")
-            .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,i)->{f.delete();menu();}).show());
+            .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,i)->{if(f.delete())toggle(f,false);}).show());
     }
     void error(Exception e) {
         String s=e.getClass().getSimpleName()+" • "+e.getMessage();
@@ -124,15 +133,8 @@ public class Home extends Activity {
         super.onActivityResult(request,result,data);
         if(result!=RESULT_OK || data==null) return;
         try {
-            if(request==1) {
-                try(InputStream in=getContentResolver().openInputStream(data.getData())) {
-                    byte[] zip=read(in,4<<20);
-                    new Mod(new ByteArrayInputStream(zip));
-                    File dest=new File(getFilesDir(),UUID.randomUUID()+".zip");
-                    try(FileOutputStream file=new FileOutputStream(dest)) { file.write(zip); }
-                    log("ZIP imported "+zip.length);
-                    menu();
-                }
+            if(request==1 || request==3) {
+                scan(data.getData(),request==3);
             } else if(request==2) {
                 try(OutputStream out=getContentResolver().openOutputStream(data.getData());
                     InputStream in=new FileInputStream(journal)) {out.write(read(in,1<<20));}
@@ -140,58 +142,226 @@ public class Home extends Activity {
             }
         } catch(Exception e) { error(e); }
     }
+    static void collect(ContentResolver resolver,android.net.Uri root,String id,String prefix,
+                        Catalog catalog,Set<String> seen,int depth)throws IOException {
+        if(depth>12 || seen.size()>=512)throw new IOException("Слишком много каталогов. Выбери папку с модами.");
+        if(!seen.add(id))return;
+        android.net.Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(root,id);
+        String[] cols={Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE};
+        try(android.database.Cursor cur=resolver.query(children,cols,null,null,null)){
+            if(cur==null)throw new IOException("Нет доступа к каталогу");
+            while(cur.moveToNext()){
+                String child=cur.getString(0),name=cur.getString(1);
+                if(name==null || name.contains("/"))throw new IOException("Недопустимое имя файла");
+                String path=Catalog.valid(prefix+name);
+                if(Document.MIME_TYPE_DIR.equals(cur.getString(2))){
+                    collect(resolver,root,child,path+"/",catalog,seen,depth+1);
+                } else {
+                    android.net.Uri file=DocumentsContract.buildDocumentUriUsingTree(root,child);
+                    catalog.add(path,()->resolver.openInputStream(file));
+                }
+            }
+        }
+    }
+    boolean scanning;
+    void scan(android.net.Uri uri,boolean folder) {
+        if(scanning)return;
+        scanning=true;
+        status.setText("Поиск сценариев и скриптов…");
+        new Thread(()->{
+            try {
+                Catalog found;
+                if(folder){
+                    found=new Catalog();
+                    collect(getContentResolver(),uri,DocumentsContract.getTreeDocumentId(uri),"",
+                        found,new HashSet<>(),0);
+                } else {
+                    try(InputStream in=getContentResolver().openInputStream(uri)){
+                        if(in==null)throw new IOException("Не удалось открыть ZIP");
+                        found=Catalog.zip(in);
+                    }
+                }
+                List<String> choices=found.choices();
+                runOnUiThread(()->{
+                    scanning=false;
+                    if(!isFinishing() && !isDestroyed() && board==null)select(found,choices);
+                });
+            } catch(Exception e){runOnUiThread(()->{scanning=false;if(board==null)error(e);});}
+        },"openTD-index").start();
+    }
+    void select(Catalog c,List<String> choices) {
+        String[] names=new String[choices.size()];
+        boolean[] checked=new boolean[names.length];
+        for(int i=0;i<names.length;i++){
+            String path=choices.get(i),p=path.toLowerCase(Locale.ROOT);
+            names[i]=(p.endsWith(".lua")?"Скрипт":p.endsWith(".vox")?"Модель":"Сцена")+"  ·  "+path;
+        }
+        checked[0]=names.length==1;
+        new AlertDialog.Builder(this).setTitle("Найдено "+names.length+"  ·  EXE и библиотеки пропущены: "+c.programs)
+            .setMultiChoiceItems(names,checked,(d,i,on)->checked[i]=on)
+            .setNegativeButton("Отмена",null).setPositiveButton("Далее",(d,i)->{
+                List<String> chosen=new ArrayList<>();
+                for(int k=0;k<checked.length;k++)if(checked[k])chosen.add(choices.get(k));
+                if(chosen.isEmpty() || chosen.size()>32){status.setText("Выбери от 1 до 32 модов");return;}
+                new AlertDialog.Builder(this).setTitle("Импорт модов · "+chosen.size())
+                    .setMessage("Я подтверждаю, что имею право использовать выбранные файлы в openTD.\n\nИмпортируйте только доверенные моды. Скопируются данные сцен и скрипты. Исполняемые файлы ПК не запускаются. Поддержка Lua и XML частичная.")
+                    .setNegativeButton("Отмена",null)
+                    .setPositiveButton("Подтверждаю",(a,b)->importMods(c,chosen)).show();
+            }).show();
+    }
+    void importMods(Catalog c,List<String> paths) {
+        if(scanning)return;
+        scanning=true;
+        status.setText("Импорт…");
+        new Thread(()->{
+            StringBuilder errors=new StringBuilder();
+            int ok=0,budget=32<<20;
+            for(String path:paths)try{
+                Mod m=new Mod(c,path);
+                byte[] zip=Catalog.pack(m.info,m.vox,m.lua);
+                if(zip.length>budget)throw new IOException("Лимит одного импорта 32 МиБ");
+                budget-=zip.length;
+                saveMod(zip);
+                ok++;
+            } catch(Exception e){
+                errors.append(path).append(" — ").append(e.getMessage()).append('\n');
+            }
+            String result="Импортировано "+ok+" из "+paths.size();
+            log(result);
+            runOnUiThread(()->{
+                scanning=false;
+                if(isDestroyed() || isFinishing() || board!=null)return;
+                menu();status.setText(result);
+                if(errors.length()>0)new AlertDialog.Builder(this).setTitle(result)
+                    .setMessage(errors.toString()).setPositiveButton("Закрыть",null).show();
+            });
+        },"openTD-import").start();
+    }
+    void saveMod(byte[] zip)throws IOException {
+        File tmp=File.createTempFile("import",".tmp",getFilesDir());
+        try {
+            try(FileOutputStream file=new FileOutputStream(tmp)){file.write(zip);}
+            if(!tmp.renameTo(new File(getFilesDir(),UUID.randomUUID()+".zip")))throw new IOException("Ошибка записи");
+        } finally {tmp.delete();}
+        log("ZIP imported "+zip.length);
+    }
     static class Mod {
         String name,author,desc;
-        byte[] vox,lua=new byte[0];
+        byte[] info,vox,lua=new byte[0];
         static String field(Properties p,String key,String fallback) {
             String s=p.getProperty(key,fallback);
             return s.substring(0,Math.min(300,s.length()));
         }
-        Mod(InputStream in)throws Exception {
-            Map<String,byte[]> files=new HashMap<>();
-            int budget=4<<20,count=0;
-            try(ZipInputStream zip=new ZipInputStream(in)) {
-                for(ZipEntry e;(e=zip.getNextEntry())!=null;) {
-                    String path=e.getName();
-                    if(++count>128 || path.contains("..") || path.startsWith("/") || path.contains("\\")
-                       || path.length()>240 || files.containsKey(path)) throw new IOException("ZIP: имя или число файлов");
-                    byte[] body=read(zip,budget);
-                    budget-=body.length;
-                    files.put(path,body);
-                }
-            }
-            if(!files.containsKey("main.xml")) throw new IOException("Нужен main.xml в корне ZIP");
+        Mod(InputStream in)throws Exception {this(Catalog.zip(in),null);}
+        Mod(Catalog files,String entry)throws Exception {
+            if(entry==null)entry=files.choices().get(0);
+            String base=entry.substring(0,entry.lastIndexOf('/')+1);
+            String fallback=base.isEmpty()?entry:base.substring(0,base.length()-1);
             Properties p=new Properties();
-            byte[] info=files.get("info.txt");
-            if(info!=null && info.length<=16384) p.load(new StringReader(new String(info,UTF_8)));
-            name=field(p,"name","Без названия");
+            if(files.data.containsKey(base+"info.txt")){
+                info=files.load(base+"info.txt",16384);
+                p.load(new StringReader(new String(info,UTF_8)));
+            }
+            name=field(p,"name",fallback);
             author=field(p,"author","Автор неизвестен");
             desc=field(p,"description","Без описания");
-            byte[] xml=files.get("main.xml");
-            if(xml.length>65536 || new String(xml,UTF_8).contains("<!")) throw new IOException("XML: размер или декларация");
-            XmlPullParser x=Xml.newPullParser();
-            x.setInput(new StringReader(new String(xml,UTF_8)));
-            boolean script=false;
-            while(x.next()!=XmlPullParser.END_DOCUMENT) {
-                if(x.getEventType()!=XmlPullParser.START_TAG) continue;
-                String tag=x.getName();
-                if(x.getDepth()==1 && tag.equals("scene")) continue;
-                String path=x.getAttributeValue(null,"file");
-                if(x.getDepth()!=2 || path==null || !path.startsWith("MOD/") || !files.containsKey(path.substring(4)))
-                    throw new IOException("XML: неизвестный узел или файл "+tag);
-                byte[] body=files.get(path.substring(4));
-                if(tag.equals("vox") && vox==null) vox=body;
-                else if(tag.equals("script") && !script && body.length<=65536) {lua=body;script=true;}
-                else throw new IOException("XML: поддерживается один vox и один script");
+            if(p.getProperty("name")==null){
+                p.setProperty("name",name);
+                ByteArrayOutputStream buf=new ByteArrayOutputStream();
+                p.store(buf,null);info=buf.toByteArray();
             }
-            if(vox==null) throw new IOException("Нет vox");
+            String lower=entry.toLowerCase(Locale.ROOT);
+            if(lower.endsWith(".vox")){vox=files.load(entry,4<<20);checkVox();return;}
+            if(lower.endsWith(".lua")){lua=files.script(base,entry);return;}
+            String xml=new String(files.load(entry,65536),UTF_8);
+            if(xml.contains("<!")) throw new IOException("XML: декларации не поддерживаются");
+            XmlPullParser x=Xml.newPullParser();
+            x.setInput(new StringReader(xml));
+            boolean hasScript=false;
+            while(x.next()!=XmlPullParser.END_DOCUMENT) {
+                if(x.getEventType()!=XmlPullParser.START_TAG)continue;
+                String tag=x.getName();
+                if(x.getDepth()==1 && tag.equals("scene"))continue;
+                String path=x.getAttributeValue(null,"file");
+                if(x.getDepth()!=2 || path==null)throw new IOException("XML: не поддерживается "+tag);
+                if(path.regionMatches(true,0,"MOD/",0,4))path=path.substring(4);
+                else if(path.startsWith("./"))path=path.substring(2);
+                path=base+Catalog.valid(path);
+                if(tag.equals("vox") && vox==null && path.toLowerCase(Locale.ROOT).endsWith(".vox"))
+                    vox=files.load(path,4<<20);
+                else if(tag.equals("script") && !hasScript && path.toLowerCase(Locale.ROOT).endsWith(".lua")){
+                    lua=files.script(base,path);hasScript=true;
+                } else throw new IOException("XML: нужен один VOX и не более одного Lua");
+            }
+            checkVox();
         }
+        void checkVox()throws IOException {
+            if(vox==null || vox.length<20 || vox[0]!='V' || vox[1]!='O' || vox[2]!='X' || vox[3]!=' ')
+                throw new IOException("Нет корректной модели VOX");
+        }
+    }
+    Set<String> enabled(){
+        return new TreeSet<>(getPreferences(MODE_PRIVATE).getStringSet("addons",Collections.emptySet()));
+    }
+    void toggle(File file,boolean on){
+        Set<String> active=enabled();
+        if(on)active.add(file.getName());else active.remove(file.getName());
+        if(active.size()>8){status.setText("До 8 активных скриптов");return;}
+        getPreferences(MODE_PRIVATE).edit().putStringSet("addons",active).apply();
+        menu();
+    }
+    void settings(String key){
+        SharedPreferences prefs=getPreferences(MODE_PRIVATE);
+        LinearLayout box=new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20),dp(4),dp(20),dp(4));
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(box);
+        String[] names={"Солнце","Дымка","Гравитация"};
+        SeekBar[] bars=new SeekBar[3];
+        for(int i=0;i<bars.length;i++){
+            TextView label=new TextView(this);
+            box.addView(label);
+            SeekBar bar=bars[i]=new SeekBar(this);
+            bar.setMax(175);
+            String name=names[i];
+            bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                public void onProgressChanged(SeekBar b,int v,boolean user){label.setText(name+"  ·  "+(v+25)+"%");}
+                public void onStartTrackingTouch(SeekBar b){}
+                public void onStopTrackingTouch(SeekBar b){}
+            });
+            bar.setProgress(prefs.getInt(key+i,100)-25);
+            label.setText(name+"  ·  "+(bar.getProgress()+25)+"%");
+            box.addView(bar);
+        }
+        new AlertDialog.Builder(this).setTitle("Множители сцены").setView(scroll)
+            .setNegativeButton("Отмена",null)
+            .setNeutralButton("Сброс",(d,j)->{
+                SharedPreferences.Editor e=prefs.edit();
+                for(int i=0;i<3;i++)e.remove(key+i);
+                e.apply();
+            }).setPositiveButton("Сохранить",(d,j)->{
+                SharedPreferences.Editor e=prefs.edit();
+                for(int i=0;i<3;i++)e.putInt(key+i,25+bars[i].getProgress());
+                e.apply();
+            }).show();
     }
     void play(File f,String asset) {
         try(InputStream in=source(f,asset)) {
             Mod m=new Mod(in);
+            ByteArrayOutputStream scripts=new ByteArrayOutputStream();
+            scripts.write(m.lua);
+            for(String file:enabled())try(InputStream src=new FileInputStream(new File(getFilesDir(),file))){
+                Mod add=new Mod(src);
+                scripts.write(0);
+                scripts.write(add.lua);
+                log("addon "+add.name);
+            }
+            m.lua=scripts.toByteArray();
             log("start vox="+m.vox.length+" lua="+m.lua.length);
             board=new Board();
+            String key=f==null?asset:f.getName();
+            for(int i=0;i<3;i++)board.input[14+i]=getPreferences(MODE_PRIVATE).getInt(key+i,100)/100f;
             FrameLayout viewport=new FrameLayout(this);
             viewport.setMotionEventSplittingEnabled(true);
             viewport.addView(board);
@@ -273,6 +443,12 @@ public class Home extends Activity {
             status.setText(text);
             if(board.frame[3]>0) log("objective changed removed="+board.frame[3]);
         }
+        if(board.frame[7]!=board.lastImpact || board.frame[5]==0 && board.inMotion) {
+            log("physics bodies="+board.frame[6]+" impacts="+board.frame[7]+" peakSpinMilliRad="+board.frame[8]
+                +" moving="+board.frame[5]+" culled="+board.frame[9]);
+            board.lastImpact=board.frame[7];
+        }
+        board.inMotion=board.frame[5]>0;
         if(m!=null || touch!=null) {
             log("scene "+board.frame[0]+"x"+board.frame[1]+"x"+board.frame[2]+" tool="+board.tool+" removed="+board.frame[3]+" faces="+board.frame[4]+" falling="+board.frame[5]+" stepMs="+(SystemClock.uptimeMillis()-now));
 
@@ -314,8 +490,10 @@ public class Home extends Activity {
         super.onDestroy();
     }
     class Board extends GLSurfaceView implements GLSurfaceView.Renderer {
-        final int[] frame=new int[6];
-        final float[] input=new float[14];
+        int lastImpact;
+        boolean inMotion;
+        final int[] frame=new int[10];
+        final float[] input=new float[17];
         final int slop=ViewConfiguration.get(Home.this).getScaledTouchSlop();
         final ScaleGestureDetector pinch;
         final View hud;

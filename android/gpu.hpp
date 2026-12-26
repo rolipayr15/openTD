@@ -11,7 +11,8 @@ struct Gpu {
     Post post;
     GLuint shadows=0,depthTexture=0;
     unsigned uploaded=0,shadowUpdates=0;
-    float lastDay=-1,lastFall=-1;
+    float lastDay=-1;
+    unsigned lastPose=0;
     static constexpr int shadowSize=1024;
     int equipped=-1;
     std::vector<Cube> weapon;
@@ -36,6 +37,8 @@ layout(location=0) in vec4 cube;
 layout(location=1) in vec4 tint;
 layout(location=2) in float shade;
 layout(location=3) in uint mask;
+layout(location=4) in uint bodyId;
+uniform mat4 bodies[48];
 uniform bool sky,depthOnly;
 float occupied(vec3 offset){
     int bit=13+int(dot(offset,vec3(1,3,9)));
@@ -43,9 +46,10 @@ float occupied(vec3 offset){
 }
 uniform vec3 eye,forwardDir,rightDir,upDir;
 uniform vec2 lens;
-uniform float fall,grid;
+uniform float grid;
 uniform highp int pass;
 uniform float day;
+uniform vec4 tuning;
 uniform mat3 pose;
 uniform vec3 grip;
 uniform vec3 sunDir,sceneCenter,lamps[8];
@@ -75,7 +79,12 @@ void main(){
     local[(a+1)%3]=uv.x-.5;
     local[(a+2)%3]=uv.y-.5;
     vec3 pos=cube.xyz+local*cube.w-eye;
-    if((mask & 0x80000000u)!=0u) pos.z-=fall;
+    vec3 localNormal=n;
+    if(bodyId!=0u && pass==0) {
+        mat4 poseBody=bodies[int(bodyId)-1];
+        pos=(poseBody*vec4(cube.xyz+local,1.)).xyz-eye;
+        n=mat3(poseBody)*n;
+    }
     if(depthOnly){
         gl_Position=vec4(lightBasis*(pos+eye-sceneCenter),1.);
         return;
@@ -93,15 +102,15 @@ void main(){
     gl_Position=vec4(vec2(dot(pos,rightDir),dot(pos,upDir))*lens,z*1.0001-.100005,z);
     vec3 side=vec3(0);
     side[(a+1)%3]=uv.x*2.-1.;
-    vec3 other=2.*local-n-side;
-    float occ=occupied(n+side)+occupied(n+other)+occupied(n+side+other);
+    vec3 other=2.*local-localNormal-side;
+    float occ=occupied(localNormal+side)+occupied(localNormal+other)+occupied(localNormal+side+other);
     if(pass==2) n=pose*n;
     vec3 nLight=pass==2?normalize(vec3(-.6,.6,.7)):sunDir;
     float diffuse=max(dot(n,nLight),0.);
     float finish=pass==0?floor(tint.a*255.+.5):1.;
     vec3 albedo=tint.bgr;
     vec3 hemi=mix(vec3(.44,.34,.25),vec3(.59,.71,.88),.5+.5*n.z);
-    vec3 ambient=hemi*mix(.31,1.,shade)*mix(vec3(.18,.28,.46),vec3(1),day);
+    vec3 ambient=tuning.y*hemi*mix(.31,1.,shade)*mix(vec3(.18,.28,.46),vec3(1),day);
     vec3 localLight=vec3(0);
     if(pass!=2) {
         for(int i=0;i<8;i++) {
@@ -136,6 +145,7 @@ in vec3 shadowCoord;
 uniform bool sky,depthOnly;
 uniform vec3 eye,sunDir,forwardDir;
 uniform float time,torch,grid,day;
+uniform vec4 tuning;
 uniform highp int pass;
 uniform sampler2DShadow shadowMap;
 out vec4 frag;
@@ -181,6 +191,7 @@ float visibility(){
                 texture(shadowMap,shadowCoord+vec3(p.y,-p.x,0)));
 }
 vec3 grade(vec3 c){
+    c=max(vec3(0.),mix(vec3(dot(c,vec3(.2126,.7152,.0722))),c,tuning.w));
     // Soft shoulder above diffuse white.
     vec3 x=max(vec3(0),c-.69);
     return min(c,vec3(.69))+.31*x/(x+.31);
@@ -190,6 +201,7 @@ void main(){
     float dusk=day*(1.-day)*4.;
     vec3 haze=mix(vec3(.092,.15,.235),vec3(.99,.88,.71),day)+vec3(.42,.075,-.01)*dusk;
     vec3 sunlight=vec3(1.13,.91,.65)*day+vec3(.53,.06,-.12)*dusk;
+    sunlight*=tuning.x;
     vec3 d=normalize(ray);
     if(sky){frag=vec4(grade(coast(d,haze,sunlight)),1.);return;}
     float sun=visibility();
@@ -215,7 +227,7 @@ void main(){
     float dist=length(ray)/grid;
     float cone=pass==2?0.:smoothstep(.88,.986,dot(d,forwardDir));
     lit+=torch*cone*(color+direct*.6+vec3(.15))*vec3(1.,.94,.76)/(1.+.008*dist*dist);
-    float fog=pass==2?0.:1.-exp(-max(0.,dist-4.)*(.0065+.009*dusk));
+    float fog=pass==2?0.:1.-exp(-max(0.,dist-4.)*tuning.z*(.0065+.009*dusk));
     haze+=sunlight*.37*pow(max(dot(d,sunDir),0.),6.);
     frag=vec4(grade(mix(lit,haze,fog)),f==2. && n.z>.9?.18:1.);
 })");
@@ -258,7 +270,8 @@ void main(){
         glVertexAttribPointer(1,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(Cube),(void*)16);
         glVertexAttribPointer(2,1,GL_FLOAT,GL_FALSE,sizeof(Cube),(void*)20);
         glVertexAttribIPointer(3,1,GL_UNSIGNED_INT,sizeof(Cube),(void*)24);
-        for(int i=0;i<4;i++){glEnableVertexAttribArray(i);glVertexAttribDivisor(i,1);}
+        glVertexAttribIPointer(4,1,GL_UNSIGNED_INT,sizeof(Cube),(void*)28);
+        for(int i=0;i<5;i++){glEnableVertexAttribArray(i);glVertexAttribDivisor(i,1);}
         glDrawArraysInstanced(GL_TRIANGLES,0,index?36:6,count);
     }
     void draw(const World& world,const Camera& cam,int w,int h,float time=0) {
@@ -272,14 +285,25 @@ void main(){
         glUseProgram(program);
         auto set=[&](const char* key,V v){glUniform3f(glGetUniformLocation(program,key),v.x,v.y,v.z);};
         set("eye",cam.eye);set("forwardDir",cam.forward);set("rightDir",cam.right);set("upDir",cam.up);
-        glUniform1f(glGetUniformLocation(program,"fall"),world.support.offset+world.support.dropped);
+        static_assert(Support::maxBodies==48);
+        float poses[Support::maxBodies*16];
+        int count=0;
+        for(size_t i=1;i<world.support.bodies.size();i++){
+            const Rigid& b=world.support.bodies[i];
+            for(V axis:{b.axes.x,b.axes.y,b.axes.z,b.point({})}){
+                poses[count++]=axis.x; poses[count++]=axis.y; poses[count++]=axis.z; poses[count++]=0;
+            }
+            poses[count-1]=1;
+        }
+        if(count) glUniformMatrix4fv(glGetUniformLocation(program,"bodies[0]"),count/16,GL_FALSE,poses);
+        glUniform4f(glGetUniformLocation(program,"tuning"),world.sun*world.userSun,world.ambient,world.fog*world.userFog,world.saturation);
         glUniform1f(glGetUniformLocation(program,"day"),world.daylight());
         glUniform1f(glGetUniformLocation(program,"grid"),world.scale);
         glUniform1f(glGetUniformLocation(program,"torch"),world.flash?1.f:0.f);
         glUniform1i(glGetUniformLocation(program,"numLamps"),world.lights);
         for(int i=0;i<world.lights;i++) {
             V lamp=world.lamps[i];
-            if(world.airborne[i]) lamp.z-=world.support.dropped+world.support.offset;
+            lamp=world.support.bodies[world.lampBody[i]].point(lamp);
             set(("lamps["+std::to_string(i)+"]").c_str(),lamp);
         }
         // Orthographic shadow volume fixed in world coordinates, independent of the camera.
@@ -293,9 +317,9 @@ void main(){
         float basis[]={-sa,-se*ca,-sun.x, ca,-se*sa,-sun.y, 0,ce,-sun.z};
         for(auto& n:basis) n/=radius;
         glUniformMatrix3fv(glGetUniformLocation(program,"lightBasis"),1,GL_FALSE,basis);
-        float fall=world.support.offset+world.support.dropped;
+
         glUniform1i(glGetUniformLocation(program,"sky"),0);
-        if(lastDay!=day || lastFall!=fall || uploaded!=world.revision) {
+        if(lastDay!=day || lastPose!=world.support.revision || uploaded!=world.revision) {
             glBindFramebuffer(GL_FRAMEBUFFER,shadows);
             glViewport(0,0,shadowSize,shadowSize);
             glClear(GL_DEPTH_BUFFER_BIT);
@@ -305,7 +329,7 @@ void main(){
             glUniform1i(glGetUniformLocation(program,"depthOnly"),0);
             glBindFramebuffer(GL_FRAMEBUFFER,world.enhanced?post.frame:0);
             glViewport(0,0,w,h);
-            lastDay=day; lastFall=fall; uploaded=world.revision;
+            lastDay=day; lastPose=world.support.revision; uploaded=world.revision;
             ++shadowUpdates;
         }
         glBindTexture(GL_TEXTURE_2D,depthTexture);
@@ -323,7 +347,7 @@ void main(){
         batch(1,debris,i,true);
         glUniform1i(glGetUniformLocation(program,"sky"),1);
         glUniform1f(glGetUniformLocation(program,"time"),time);
-        for(int i=0;i<4;i++) glDisableVertexAttribArray(i);
+        for(int i=0;i<5;i++) glDisableVertexAttribArray(i);
         glDepthFunc(GL_LEQUAL);
         glDrawArrays(GL_TRIANGLES,0,3);
         glDepthFunc(GL_LESS);

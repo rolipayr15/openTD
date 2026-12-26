@@ -64,7 +64,7 @@ def box(x,y,z,w,h,d,c):
 import math
 palette += [0x853c2e,0x9d5037,0x69372b,0x252f35,0x8db6bc,0xffdb94,
             0x996323,0x395249,0x253d35,0x486254,0x394144,0x41494b,
-            0x64665d,0xcac1a1,0x485152,0x334040,0x323937,0x7d7866]
+            0x64665d,0xcac1a1,0x485152,0x334040,0x323937,0x7d7866,0x9c6935]
 # Primer, asphalt, lane paint, salt marks and rainwater.
 for x in range(-32,144):
     for y in range(156):
@@ -87,9 +87,8 @@ for y in (40,112):
     box(48,y,7,4,4,26,11)
     for z in (8,9,29,30): box(48,y,z,4,4,1,14)
     box(46,y-2,33,8,8,3,17)
-    for k in range(9):
-        for j in (-1,1):
-            box(49,y+1+j*k,25+k,2,2,1,11)
+    # A bronze bearing carries vertical load while allowing the deck to tip.
+    box(48,y,32,4,4,1,41)
 box(40,20,36,20,116,2,17)
 for y in range(20,136):
     box(41,y,38,18,1,1,rng.choice((9,9,12)))
@@ -238,9 +237,10 @@ size=chunk(b'SIZE',struct.pack('<III',256,156,88))
 data=chunk(b'XYZI',struct.pack('<I',len(cells))+b''.join(cells))
 with ZipFile('bridge.zip','w',ZIP_DEFLATED) as out:
     out.writestr('bridge.vox',b'VOX '+struct.pack('<I',150)+chunk(b'MAIN',b'',size+data+chunk(b'RGBA',colors)))
-    out.writestr('info.txt','name = Виадук\nauthor = openTD\ndescription = Буром прорежь обе оранжевые опоры насквозь и проследи за пролётом.')
+    out.writestr('info.txt','name = Виадук\nauthor = openTD\ndescription = Перережь одну опору, посмотри на наклон пролёта и выбей вторую.')
     out.writestr('main.xml','<scene><vox file="MOD/bridge.vox"/><script file="MOD/main.lua"/></scene>')
-    out.writestr('main.lua','''SetGridScale(4)
+    out.writestr('main.lua','''SetBearing(41)
+SetGridScale(4)
 SetPlayerSize(1.5)
 SetStart(10,78,4)
 SetFinish(6,1)
@@ -254,11 +254,15 @@ SetFinish(38,2)
 SetFinish(27,3)
 SetFinish(28,4)
 function tick(dt)
-    if GetInt("level.landed") >= 3000 then
-        SetString("level.objective", "Пролёт обрушен. Задание выполнено!")
+    if GetInt("level.bearings") > 16 then
+        SetString("level.objective", "Буром прорежь оранжевую опору по ширине")
+    elseif GetInt("level.bearings") > 0 then
+        SetString("level.objective", "Пролёт потерял опору. Выбей вторую!")
     elseif GetInt("level.falling") >= 3000 then
         SetString("level.objective", "Пролёт падает!")
+    elseif GetInt("level.landed") >= 3000 then
+        SetString("level.objective", "Пролёт обрушен. Задание выполнено!")
     else
-        SetString("level.objective", "Буром прорежь обе оранжевые опоры насквозь")
+        SetString("level.objective", "Расчисти обломки под пролётом")
     end
 end''')

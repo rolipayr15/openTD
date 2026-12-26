@@ -39,7 +39,9 @@ static void limit(lua_State* L, lua_Debug*) {
 static int getInt(lua_State* L) {
     const char* key=luaL_checkstring(L,1);
     if(!strcmp(key,"level.removed")) lua_pushinteger(L,removed);
-    else if(!strcmp(key,"level.falling")) lua_pushinteger(L,world.support.falling.size());
+    else if(!strcmp(key,"level.falling")) lua_pushinteger(L,world.support.active());
+    else if(!strcmp(key,"level.bearings")) lua_pushinteger(L,world.support.supportedPads);
+    else if(!strcmp(key,"level.bodies")) lua_pushinteger(L,world.support.bodies.size()-1);
     else if(!strcmp(key,"level.landed")) lua_pushinteger(L,world.support.landed);
     else return luaL_error(L,"Unsupported GetInt key");
     return 1;
@@ -59,12 +61,42 @@ static void check(int status) {
         throw std::runtime_error(msg?msg:"Lua error");
     }
 }
+static int contexts[9],ctxCount;
+static double elapsed;
+static int parameter(lua_State* L) {
+    auto field=static_cast<float*>(lua_touserdata(L,lua_upvalueindex(1)));
+    int index=lua_tointeger(L,lua_upvalueindex(2));
+    if(index){
+        double n=luaL_checknumber(L,index);
+        if(!(n>=lua_tonumber(L,lua_upvalueindex(3)) && n<=lua_tonumber(L,lua_upvalueindex(4))))
+            return luaL_error(L,"Parameter outside allowed range");
+        *field=n;
+        return 0;
+    }
+    lua_pushnumber(L,*field);
+    return 1;
+}
+static void bindParam(const char* get,const char* set,float& value,float lo,float hi){
+    for(int i=0;i<2;++i){
+        lua_pushlightuserdata(vm,&value);
+        lua_pushinteger(vm,i);
+        lua_pushnumber(vm,lo);
+        lua_pushnumber(vm,hi);
+        lua_pushcclosure(vm,parameter,4);
+        lua_setglobal(vm,i?set:get);
+    }
+}
 static void call(const char* name, double dt=-1) {
-    lua_sethook(vm,limit,LUA_MASKCOUNT,50000);
-    lua_getglobal(vm,name);
-    if (lua_isnil(vm,-1)) {lua_pop(vm,1); return;}
-    if (dt>=0) lua_pushnumber(vm,dt);
-    check(lua_pcall(vm,dt>=0,0,0));
+    if(dt>=0)elapsed+=dt;
+    for(int i=0;i<ctxCount;i++){
+        lua_sethook(vm,limit,LUA_MASKCOUNT,50000);
+        lua_rawgeti(vm,LUA_REGISTRYINDEX,contexts[i]);
+        lua_getfield(vm,-1,name);
+        lua_remove(vm,-2);
+        if(lua_isnil(vm,-1)){lua_pop(vm,1);continue;}
+        if(dt>=0)lua_pushnumber(vm,dt);
+        check(lua_pcall(vm,dt>=0,0,0));
+    }
 }
 static void stop() {
     if (vm) lua_close(vm);
@@ -100,6 +132,13 @@ static void start(const Bytes& vox,const std::string& code) {
         world.playerSize=float(ratio);
         return 0;
     });
+    lua_register(vm,"SetBearing",[](lua_State* L){
+        double id=luaL_checknumber(L,1);
+        if(world.revision || !(id>=1 && id<=255 && id==int(id)))
+            return luaL_error(L,"Invalid bearing material");
+        world.support.bearing=int(id);
+        return 0;
+    });
     lua_register(vm,"SetFinish",[](lua_State* L){
         double id=luaL_checknumber(L,1);
         double kind=luaL_checknumber(L,2);
@@ -127,27 +166,58 @@ static void start(const Bytes& vox,const std::string& code) {
     // Keep callback keys alive even when a script reaches its memory limit.
     lua_pushliteral(vm,"init");
     lua_pushliteral(vm,"tick");
-    check(luaL_loadbuffer(vm,code.data(),code.size(),"@main.lua"));
-    lua_sethook(vm,limit,LUA_MASKCOUNT,50000);
-    check(lua_pcall(vm,0,0,0));
+    elapsed=0;
+    lua_register(vm,"GetTime",[](lua_State* L){lua_pushnumber(L,elapsed);return 1;});
+    bindParam("GetGravityScale","SetGravityScale",world.gravity,.25,2);
+    bindParam("GetJumpSpeed","SetJumpSpeed",world.jumpSpeed,1,24);
+    bindParam("GetWalkSpeed","SetWalkSpeed",world.walkSpeed,1,16);
+    bindParam("GetSunScale","SetSunScale",world.sun,0,3);
+    bindParam("GetAmbientScale","SetAmbientScale",world.ambient,0,3);
+    bindParam("GetFogScale","SetFogScale",world.fog,0,6);
+    bindParam("GetSaturation","SetSaturation",world.saturation,0,2);
+    ctxCount=1;
+    for(char c:code)if(!c && ++ctxCount>9)throw std::runtime_error("Too many scripts");
+    for(int i=0;i<ctxCount;++i){
+        lua_newtable(vm);
+        lua_newtable(vm);
+        lua_pushvalue(vm,LUA_GLOBALSINDEX);
+        lua_setfield(vm,-2,"__index");
+        lua_setmetatable(vm,-2);
+        contexts[i]=luaL_ref(vm,LUA_REGISTRYINDEX);
+    }
+    size_t from=0;
+    for(int i=0;i<ctxCount;++i){
+        size_t end=code.find(char(0),from);
+        if(end==std::string::npos)end=code.size();
+        std::string file=i?"@addon"+std::to_string(i)+".lua":"@main.lua";
+        check(luaL_loadbuffer(vm,code.data()+from,end-from,file.c_str()));
+        lua_rawgeti(vm,LUA_REGISTRYINDEX,contexts[i]);
+        lua_setfenv(vm,-2);
+        lua_sethook(vm,limit,LUA_MASKCOUNT,50000);
+        check(lua_pcall(vm,0,0,0));
+        from=end+1;
+    }
     call("init");
+    if(world.support.bearing)world.support.scan(*model,world.finish);
     world.spawn(*model);
     if(world.customStart && world.body(*model,world.feet,false)) throw std::runtime_error("Spawn blocked");
     world.rebuild(*model);
 }
 static bool tap(const Camera& camera,float u,float v,int tool=0,bool first=false) {
     auto ray=camera.ray(u,v);
-    auto h=trace(*model,camera.eye,ray);
+    auto h=world.support.ray(*model,camera.eye,ray);
     float length=std::sqrt(ray.x*ray.x+ray.y*ray.y+ray.z*ray.z);
     if(!h.id || (first && h.t*length>world.scale*(tool==1?32.f:tool==2?7.f:13.f))) return false;
+    int target=world.support.owner(*model,h);
     auto strike=[&](Hit hit){
+        if(world.support.owner(*model,hit)!=target)return;
         if(!hit.id || !model->erase(hit.cell[0],hit.cell[1],hit.cell[2])) return;
         world.shatter(*model,hit);
         ++removed;
         if(hit.id==world.fragileColumn) for(int step:{-1,1}) {
             Hit part=hit;
             int x=part.cell[0],y=part.cell[1];
-            for(int z=part.cell[2]+step;World::solid(*model,x,y,z) && model->material(x,y,z)==part.id;z+=step) {
+            for(int z=part.cell[2]+step;World::solid(*model,x,y,z) && model->material(x,y,z)==part.id && world.support.owner((z*model->height()+y)*model->width()+x)==target;z+=step) {
                 part.cell[2]=z;
                 model->erase(x,y,z);
                 world.shatter(*model,part);
@@ -171,7 +241,7 @@ static bool tap(const Camera& camera,float u,float v,int tool=0,bool first=false
         }
     } else if(tool==1) {
         for(int i=0;i<4;i++) {
-            Hit next=trace(*model,camera.eye,ray);
+            Hit next=world.support.ray(*model,camera.eye,ray);
             if(!next.id || (next.t-h.t)*length>4.1f) break;
             strike(next);
         }
@@ -183,7 +253,8 @@ static bool tap(const Camera& camera,float u,float v,int tool=0,bool first=false
             if(World::solid(*model,x,y,z)) {near.id=model->material(x,y,z);strike(near);}
         }
     }
-    world.support.scan(*model,true);
+    world.support.scan(*model,world.finish,camera.eye+ray*h.t,ray*(1/length),
+        tool==2?8500.f:tool==1?2800.f:900.f);
     world.rebuild(*model);
     return true;
 }
@@ -202,7 +273,7 @@ int main() {
     assert(trace(*model,{22,10.5,1.5},{-1,0,0}).cell[0]==20);
     assert(trace(*model,{10.5,10.5,30},{0,0,-1}).cell[2]==23);
     for(int i=0;i<200;++i) world.advance(*model,.016f,{1,0,i==22?1.f:0.f});
-    assert(world.player.x>0 && world.player.x<6 && !World::blocked(*model,world.player,.35f));
+    assert(world.player.x>0 && world.player.x<6 && !world.blocked(*model,world.player,.35f));
     auto fps=camera(0,0,1,true);
     assert(trace(*model,fps.eye,fps.forward).id);
     world.spawn(*model);
@@ -237,8 +308,8 @@ int main() {
     world.spawn(*model);
     auto aim=camera(0,0,1,true);
     assert(world.scale==4 && world.playerSize==1.5f && world.customStart && world.finish[38]==2);
-    world.support.scan(*model,true);
-    assert(world.support.falling.empty());
+    for(int i=0;i<120;i++) world.advance(*model,1.f/60,{});
+    assert(!world.support.active());
     for(float y:{41.5f,113.5f}) {
         auto aimPoint=V{80.1f,y,16.5f};
         assert(trace(*model,aim.eye,aimPoint+aim.eye*(-1)).id==11);
@@ -249,17 +320,31 @@ int main() {
         assert(tap(aim,0,0,1,true));
         assert(model->material(80,int(y)+3,16));
         assert(world.pieces.back().bounce>.4f);
-        assert(world.support.falling.size()<3000);
+
         aim.eye.y=y+3;
         assert(tap(aim,0,0,1,true));
+        if(y<60) {
+            for(int i=0;i<60;i++) world.advance(*model,1.f/60,{});
+            assert(world.support.supportedPads==16);
+            call("tick",.1);
+            assert(objective.find("вторую")!=std::string::npos);
+            const auto& span=world.support.bodies.back();
+            assert(span.count>3000 && std::abs(span.axes.z.y)>.01f);
+        }
     }
-    assert(world.support.falling.size()>3000);
+    assert(world.support.active()>3000 && world.support.supportedPads==0);
     call("tick",.1);
     assert(objective.find("падает")!=std::string::npos);
-    for(int i=0;i<120;++i) world.advance(*model,1.f/60,{});
+    for(int i=0;i<600 && world.support.active();i++) world.advance(*model,1.f/60,{});
     call("tick",.1);
-    assert(world.support.falling.empty() && model->material(80,78,35));
-    assert(!model->material(80,78,38));
+    for(const auto& b:world.support.bodies) {
+        assert(std::abs(norm(b.axes.x)-1)<.001f);
+        assert(std::abs(dot(b.axes.x,b.axes.y))<.001f);
+        for(V p:b.skin) assert(b.point(p).z>-.5f);
+    }
+    assert(!world.support.active() && world.support.peakSpin>.01f);
+    assert(world.support.bodies.back().position.z<34);
+    assert(world.support.landed>3000);
     assert(objective.find("выполнено")!=std::string::npos);
     float rest=world.player.z;
     world.advance(*model,.05,{0,0,1});
@@ -280,10 +365,18 @@ int main() {
     model->erase(50,78,14);
     world.advance(*model,.02,{});
     assert(!world.crouched);
-    aim.eye={61,78,33};
+    const auto& deck=world.support.bodies.back();
+    aim.eye=deck.point({61,78,36.5f});
+    aim.forward=deck.axes.x;
+    Hit rotated=world.support.ray(*model,aim.eye,aim.forward);
+    assert(rotated.id && world.support.owner(*model,rotated)>0);
     int before=removed;
     assert(tap(aim,0,0,2,true) && removed>before+1);
-    for (auto s:{"SetFinish(1,9)","SetStart(-1,0,0)","while true do end","os.execute('test')","local a={} while true do a={a,a,a,a,a,a,a,a} end","\033Lua"}) {
+    start(vox,std::string("x=3 function tick(dt) SetSunScale(x) end")+char(0)+
+        "x=2 function init() SetWalkSpeed(11) end function tick(dt) SetGravityScale(x) end");
+    call("tick",.1);
+    assert(world.walkSpeed==11 && world.sun==3 && world.gravity==2);
+    for (auto s:{"SetFogScale(0/0)","SetGravityScale(0)","SetFinish(1,9)","SetStart(-1,0,0)","while true do end","os.execute('test')","local a={} while true do a={a,a,a,a,a,a,a,a} end","\033Lua"}) {
         try {start(vox,s); assert(false);} catch(const std::runtime_error&) {}
     }
     stop();
@@ -319,10 +412,10 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_org_opentd_beta_Home_run(
             tap(camera(a[0],a[1],a[2],a[5]!=0),a[3],a[4],int(a[6]),a[5]!=0);
         }
         call("tick",dt);
-        if (vox || touch) {
-            jint stats[]={model->width(),model->height(),model->depth(),removed,int(world.surface.size()),int(world.support.falling.size())};
-            env->SetIntArrayRegion(frame,0,6,stats);
-        }
+        jint stats[]={model->width(),model->height(),model->depth(),removed,int(world.surface.size()),
+            world.support.active(),int(world.support.bodies.size())-1,world.support.impacts,
+            int(world.support.peakSpin*1000),world.support.discarded};
+        env->SetIntArrayRegion(frame,0,10,stats);
         return output(env,objective);
     } catch (const std::exception& e) {
         stop();
@@ -335,8 +428,9 @@ extern "C" JNIEXPORT jstring JNICALL Java_org_opentd_beta_Home_render(
     try {
         if(init) { gpu.init(); return nullptr; }
         if(!model || !w || !h) return nullptr;
-        float a[14];
-        env->GetFloatArrayRegion(input,0,14,a);
+        float a[17];
+        env->GetFloatArrayRegion(input,0,17,a);
+        world.userSun=a[14];world.userFog=a[15];world.userGravity=a[16];
         if(a[7]) world.spawn(*model);
         bool first=a[3]!=0;
         V motion{};
