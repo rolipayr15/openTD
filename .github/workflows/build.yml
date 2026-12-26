@@ -24,3 +24,11 @@ jobs:
             volume.hpp
             volume.cpp
             LICENSE
+      - name: Build and verify beta
+        run: bash android/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openTD-beta
+          path: |
+            android/openTD-beta.apk
+            android/beacon.zip

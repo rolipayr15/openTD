@@ -1,0 +1,10 @@
+*
+!/.gitignore
+!/*.java
+!/*.cpp
+!/*.xml
+!/*.sh
+!/*.py
+!/LUA-LICENSE.txt
+!/demo/
+!/demo/*

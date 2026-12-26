@@ -1,0 +1,4 @@
+<scene>
+    <vox file="MOD/beacon.vox"/>
+    <script file="MOD/main.lua"/>
+</scene>
