@@ -4,7 +4,7 @@
 #include <vector>
 #include <stdexcept>
 namespace view3d {
-struct Cube { V center; float size; unsigned color; float shade; };
+struct Cube { V center; float size; unsigned color; float shade; unsigned neighbors=0; };
 struct Fragment { Cube cube; V velocity; float life; };
 struct World {
     V player{};
@@ -39,7 +39,10 @@ struct World {
             float shade=1;
             if(v.width()*v.height()*v.depth()<150000 &&
                trace(v,center+V{-.36f,.26f,.501f},{-.54f,.39f,.75f}).id) shade=.77f;
-            surface.push_back({center,1,color,shade});
+            unsigned mask=0;
+            for(int dz=-1;dz<=1;++dz) for(int dy=-1;dy<=1;++dy) for(int dx=-1;dx<=1;++dx)
+                if(solid(v,x+dx,y+dy,z+dz)) mask|=1u<<(13+dx+3*dy+9*dz);
+            surface.push_back({center,1,color,shade,mask});
         }
         ++revision;
     }

@@ -198,7 +198,9 @@ extern "C" JNIEXPORT jstring JNICALL Java_org_opentd_beta_Home_render(
             motion={c*a[4]+s*a[5],s*a[4]-c*a[5],a[6]};
         }
         world.advance(*model,dt,motion);
-        gpu.draw(world,camera(a[0],a[1],a[2],first),w,h);
+        static float time=0;
+        time+=std::min(dt,.08f);
+        gpu.draw(world,camera(a[0],a[1],a[2],first),w,h,time);
         return nullptr;
     } catch (const std::exception& e) {return env->NewStringUTF(e.what());}
 }
