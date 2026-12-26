@@ -14,20 +14,20 @@ struct Support {
     void scan(const Volume& v,bool edit) {
         int w=v.width(),h=v.height(),plane=w*h,n=plane*v.depth();
         if(edit) {
-            moving.assign(n,0);
+            moving=v.dense();
             falling.clear();
             for(int i=0;i<n;++i) {
-                if(!v.material(i%w,(i/w)%h,i/plane)) continue;
-                moving[i]=1;
+                if(!moving[i]) continue;
                 falling.push_back(i);
             }
         }
         std::vector<int> roots;
+        roots.reserve(falling.size());
         auto support=[&](int i){
             if(moving[i]) {moving[i]=0;roots.push_back(i);}
         };
         for(int i:falling) {
-            if(i<plane || (!moving[i-plane] && v.material(i%w,(i/w)%h,i/plane-1))) support(i);
+            if(i<plane || (!moving[i-plane] && v.dense()[i-plane])) support(i);
         }
         for(size_t k=0;k<roots.size();++k) {
             int i=roots[k],x=i%w,y=(i/w)%h;

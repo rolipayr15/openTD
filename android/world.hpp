@@ -5,42 +5,49 @@
 #include <stdexcept>
 namespace view3d {
 struct Cube { V center; float size; unsigned color; float shade; unsigned neighbors=0; };
-struct Fragment { Cube cube; V velocity; float life; };
+struct Fragment { Cube cube; V velocity; float life,bounce; };
 struct World {
 
     std::vector<Cube> surface;
     std::vector<Fragment> pieces;
     unsigned revision=0;
     Support support;
-    V player{},feet{},velocity{};
+    V player{},feet{},velocity{},startPoint{};
+    bool customStart=false;
     bool grounded=false,crouched=false,flash=false;
     int fragileColumn=0;
-    float scale=1;
+    float scale=1,playerSize=1;
     int tool=-1;
     float swing=0,skyTime=0;
     int sky=0;
+    bool enhanced=true;
     float daylight() const {
         if(sky==3) return .5f+.5f*std::cos(skyTime*.05235988f);
         return sky==0?1.f:sky==1?.46f:0.f;
     }
     bool jumping=false;
     float stride=0,crouch=0,bob=0;
-    V lamps[2]{};
+    static constexpr int maxLights=8;
+    V lamps[maxLights]{},bounds{};
+    bool airborne[maxLights]{};
     int lights=0;
-    float eyeHeight() const { return 2.55f-1.37f*crouch; }
+    unsigned finish[256]{};
+    float eyeHeight() const { return (2.55f-1.37f*crouch)*playerSize; }
     void spawn(const Volume& v) {
         velocity={};
         stride=crouch=bob=0; jumping=false;
         crouched=false; grounded=true;
-        feet={-5.5f,v.height()*.5f/scale,.002f};
+        feet=customStart?startPoint*(1/scale):V{-5.5f,v.height()*.5f/scale,0};
+        feet.z+=.002f;
         player=feet+V{0,0,eyeHeight()};
     }
     bool body(const Volume& v,V feet,bool low) {
         feet=feet*scale;
+        float size=scale*playerSize;
         if(feet.z<0) return true;
-        for(int x=int(floor(feet.x-.38f*scale));x<=int(floor(feet.x+.38f*scale));++x)
-        for(int y=int(floor(feet.y-.38f*scale));y<=int(floor(feet.y+.38f*scale));++y)
-        for(int z=int(floor(feet.z));z<=int(floor(feet.z+(low?1.5f:2.88f)*scale));++z)
+        for(int x=int(floor(feet.x-.38f*size));x<=int(floor(feet.x+.38f*size));++x)
+        for(int y=int(floor(feet.y-.38f*size));y<=int(floor(feet.y+.38f*size));++y)
+        for(int z=int(floor(feet.z));z<=int(floor(feet.z+(low?1.5f:2.88f)*size));++z)
             if(solid(v,x,y,z)) return true;
         return false;
     }
@@ -92,23 +99,50 @@ struct World {
     }
     void rebuild(const Volume& v) {
         surface.clear(); lights=0; support.dropped=0;
+        const int w=v.width(),h=v.height(),d=v.depth(),plane=w*h;
+        bounds={float(w),float(h),float(d)};
+        const auto& cells=v.dense();
+        // Sky visibility from a compact height field, shared across all faces.
+        std::vector<int> tops(plane);
+        for(int i=0;i<plane*d;i++) if(cells[i]) tops[i%plane]=i/plane+1;
         unsigned exposed=0;
-        for(int z=0;z<v.depth();++z) for(int y=0;y<v.height();++y) for(int x=0;x<v.width();++x) {
-            int id=v.material(x,y,z);
-            if(!id || (solid(v,x+1,y,z)&&solid(v,x-1,y,z)&&solid(v,x,y+1,z)&&
-                       solid(v,x,y-1,z)&&solid(v,x,y,z+1)&&solid(v,x,y,z-1))) continue;
+        for(int z=0;z<d;++z) for(int y=0;y<h;++y) for(int x=0;x<w;++x) {
+            const int column=y*w+x,index=z*plane+column;
+            int id=cells[index];
+            if(!id) continue;
+            bool interior=x && y && z && x<w-1 && y<h-1 && z<d-1;
+            if((interior || (!z && d>1 && x && x<w-1 && y && y<h-1)) && cells[index-1] && cells[index+1] && cells[index-w] &&
+                cells[index+w] && (!z || cells[index-plane]) && cells[index+plane]) continue;
             if(++exposed>120000) throw std::runtime_error("GPU: over 120000 surface voxels");
             V center{x+.5f,y+.5f,z+.5f};
             unsigned color=v.color(id);
-            if(color==0xffffcd4bu && lights<2 && (!lights || std::abs(lamps[0].y-center.y)>4*scale)) lamps[lights++]=center;
+            if(color==0xffffcd4bu && lights<maxLights) {
+                bool near=false;
+                for(int l=0;l<lights;l++) {
+                    V delta=lamps[l]+center*(-1);
+                    near|=delta.x*delta.x+delta.y*delta.y+delta.z*delta.z<100;
+                }
+                if(!near) {
+                    airborne[lights]=!support.moving.empty() && support.moving[index];
+                    lamps[lights++]=center;
+                }
+            }
             if(!color) color=0xff808080u | ((id*7919)&0x7f7f7f);
+            color=(color&0xffffffu)|(finish[id]<<24);
             float shade=1;
-            if((scale>1 || v.width()*v.height()*v.depth()<150000) &&
-               trace(v,center+V{-.36f,.26f,.501f},{-.54f,.39f,.75f}).id) shade=.53f;
+            for(int radius:{2,8}) {
+                auto sky=[&](int i){shade-=.082f*std::clamp((tops[i]-z-1.f)/radius,0.f,1.f);};
+                if(x>=radius) sky(column-radius);
+                if(x+radius<w) sky(column+radius);
+                if(y>=radius) sky(column-radius*w);
+                if(y+radius<h) sky(column+radius*w);
+            }
             unsigned mask=0;
-            for(int dz=-1;dz<=1;++dz) for(int dy=-1;dy<=1;++dy) for(int dx=-1;dx<=1;++dx)
-                if(solid(v,x+dx,y+dy,z+dz)) mask|=1u<<(13+dx+3*dy+9*dz);
-            if(!support.moving.empty() && support.moving[(z*v.height()+y)*v.width()+x]) mask|=1u<<31;
+            for(int dz=-1;dz<=1;++dz) for(int dy=-1;dy<=1;++dy) for(int dx=-1;dx<=1;++dx) {
+                if(!interior && (x+dx<0 || y+dy<0 || z+dz<0 || x+dx>=w || y+dy>=h || z+dz>=d)) continue;
+                if(cells[index+dx+dy*w+dz*plane]) mask|=1u<<(13+dx+3*dy+9*dz);
+            }
+            if(!support.moving.empty() && support.moving[index]) mask|=1u<<31;
             // Emit only exposed faces. Bits 27..29 encode axis and sign.
             constexpr int bits[]={14,12,16,10,22,4};
             for(unsigned face=0;face<6;face++) {
@@ -125,11 +159,15 @@ struct World {
         if(h.axis==1) normal.y=h.sign;
         if(h.axis==2) normal.z=h.sign;
         V p{h.cell[0]+.5f,h.cell[1]+.5f,h.cell[2]+.5f};
+        // Launch velocity scales with the square root of gravity for equal
+        // travel in voxel cells. Hard surfaces retain more normal velocity.
+        float bounce=finish[h.id]==1?.48f:finish[h.id]==3?.17f:.32f;
+        float speed=std::sqrt(scale);
         for(int k=0;k<8;++k) {
             V dir{k&1?1.f:-1.f,k&2?1.f:-1.f,k&4?1.f:-1.f};
             if(pieces.size()>=256) pieces.erase(pieces.begin());
             pieces.push_back({{p+dir*.21f,.31f,v.color(h.id),1},
-                normal*5+dir*2.7f+V{0,0,3},3.f+.1f*k});
+                (normal*5+dir*2.7f+V{0,0,3})*speed,3.f+.1f*k,bounce});
         }
     }
     static void move(const Volume& v,V& p,V& velocity,float r,float dt,float bounce) {
@@ -139,7 +177,7 @@ struct World {
             (axis==0?q.x:axis==1?q.y:q.z)+=speed*dt;
             if(blocked(v,q,r)) {
                 if(axis==2 && speed<0) {velocity.x*=.8f; velocity.y*=.8f;}
-                speed*=-bounce;
+                speed=std::abs(speed)<.6f?0.f:-speed*bounce;
             } else p=q;
         }
     }
@@ -153,8 +191,8 @@ struct World {
             walk(v,t,motion,low);
             motion.z=0;
             for(auto& f:pieces) {
-                f.velocity.z-=22*t;
-                move(v,f.cube.center,f.velocity,f.cube.size*.5f,t,.36f);
+                f.velocity.z-=32*scale*t;
+                move(v,f.cube.center,f.velocity,f.cube.size*.5f,t,f.bounce);
                 f.life-=t;
             }
         }

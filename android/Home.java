@@ -27,7 +27,7 @@ public class Home extends Activity {
     TextView status;
     Board board;
     File journal;
-    boolean active;
+    boolean active, enhanced;
     long last;
 
     int dp(int v) { return Math.round(v*getResources().getDisplayMetrics().density); }
@@ -39,8 +39,9 @@ public class Home extends Activity {
     }
     public void onCreate(Bundle b) {
         super.onCreate(b);
+        enhanced=getPreferences(MODE_PRIVATE).getBoolean("enhanced",true);
         journal=new File(getFilesDir(),"beta.log");
-        log("openTD 0.5.0-beta.1 / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
+        log("openTD 0.6.0-beta.1 / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
         menu();
     }
     void layout() {
@@ -68,17 +69,25 @@ public class Home extends Activity {
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
         lp.topMargin=dp(8); page.addView(b,lp);
     }
+    String graphicsLabel() {
+        return enhanced?"Графика  ·  Отражения и свечение":"Графика  ·  Без постобработки";
+    }
     void menu() {
         if(board!=null) { board.removeCallbacks(clock); board.onPause(); }
         board=null;
         run(null,null,null,null,0);
         layout();
-        label("openTD   /   BETA 05   /   GLES 3",15,MINT);
+        label("openTD   /   BETA 06   /   GLES 3",15,MINT);
         label("Мои сценарии",30,Color.WHITE);
         button("＋  Импорт ZIP",v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),1));
         button("Сохранить журнал",v->startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
             .setType("text/plain").putExtra(Intent.EXTRA_TITLE,"openTD.log"),2));
+        button(graphicsLabel(),v->{
+            enhanced=!enhanced;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("enhanced",enhanced).apply();
+            ((Button)v).setText(graphicsLabel());
+        });
         status=label("Файлы остаются на устройстве",14,SOFT);
         card(null,"bridge.zip");
         card(null,"beacon.zip");
@@ -306,11 +315,11 @@ public class Home extends Activity {
     }
     class Board extends GLSurfaceView implements GLSurfaceView.Renderer {
         final int[] frame=new int[6];
-        final float[] input=new float[13];
+        final float[] input=new float[14];
         final int slop=ViewConfiguration.get(Home.this).getScaledTouchSlop();
         final ScaleGestureDetector pinch;
         final View hud;
-        volatile float yaw=0,pitch=-.29f,zoom=1.87f,forward,strafe;
+        volatile float yaw=0,pitch=-.12f,zoom=1.87f,forward,strafe;
         volatile int tool=1,sky;
         volatile long strike;
         final java.util.concurrent.atomic.AtomicBoolean jump=new java.util.concurrent.atomic.AtomicBoolean();
@@ -355,7 +364,7 @@ public class Home extends Activity {
         }
         void reset() {
             releaseInput();
-            yaw=first?0:-.65f;pitch=first?-.29f:.35f;zoom=1.87f;
+            yaw=first?0:-.65f;pitch=first?-.12f:.35f;zoom=1.87f;
             spawn.set(true);
         }
         void check(String err) {
@@ -364,7 +373,7 @@ public class Home extends Activity {
             runOnUiThread(()->{if(board==this){menu();error(new IOException(err));}});
         }
         public void onSurfaceCreated(GL10 gl,EGLConfig config) {
-            log("GPU "+GLES30.glGetString(GLES30.GL_RENDERER)+" "+GLES30.glGetString(GLES30.GL_VERSION));
+            log("GPU enhanced="+enhanced+" "+GLES30.glGetString(GLES30.GL_RENDERER)+" "+GLES30.glGetString(GLES30.GL_VERSION));
             check(render(0,0,input,0,true));
             sample=previous=SystemClock.elapsedRealtimeNanos();frames=0;
         }
@@ -372,7 +381,7 @@ public class Home extends Activity {
         public void onDrawFrame(GL10 gl) {
             if(failed)return;
             long now=SystemClock.elapsedRealtimeNanos();
-            input[10]=tool;input[12]=sky;
+            input[13]=enhanced?1:0;input[10]=tool;input[12]=sky;
             input[11]=Math.max(0,1-(SystemClock.uptimeMillis()-strike)/280f);
             input[0]=yaw;input[1]=pitch;input[2]=zoom;input[3]=first?1:0;
             input[4]=forward;input[5]=strafe;input[6]=jump.getAndSet(false)?1:0;input[8]=low?1:0;input[9]=flash?1:0;input[7]=spawn.getAndSet(false)?1:0;

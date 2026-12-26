@@ -14,6 +14,7 @@ public:
     int height() const { return h; }
     int depth() const { return d; }
     std::uint32_t color(std::uint8_t id) const { return palette[id]; }
+    const Bytes& dense() const { return cells; }
     int material(int x, int y, int z) const;
     bool place(int x,int y,int z,std::uint8_t id);
     bool erase(int x, int y, int z);

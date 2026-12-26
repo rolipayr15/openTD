@@ -93,6 +93,29 @@ static void start(const Bytes& vox,const std::string& code) {
         world.scale=float(n);
         return 0;
     });
+    lua_register(vm,"SetPlayerSize",[](lua_State* L){
+        double ratio=luaL_checknumber(L,1);
+        if(world.revision || !(ratio>=.75 && ratio<=2))
+            return luaL_error(L,"Invalid player size");
+        world.playerSize=float(ratio);
+        return 0;
+    });
+    lua_register(vm,"SetFinish",[](lua_State* L){
+        double id=luaL_checknumber(L,1);
+        double kind=luaL_checknumber(L,2);
+        if(world.revision || !(id>=1 && id<=255 && kind>=0 && kind<=4 && id==int(id) && kind==int(kind)))
+            return luaL_error(L,"Invalid material finish");
+        world.finish[int(id)]=unsigned(kind);
+        return 0;
+    });
+    lua_register(vm,"SetStart",([](lua_State* L){
+        double x=luaL_checknumber(L,1),y=luaL_checknumber(L,2),z=luaL_checknumber(L,3);
+        if(world.revision || !(x>=0 && x<model->width() && y>=0 && y<model->height() && z>=0 && z<=model->depth()))
+            return luaL_error(L,"Invalid grid spawn");
+        world.startPoint={float(x),float(y),float(z)};
+        world.customStart=true;
+        return 0;
+    }));
     lua_register(vm,"SetBreakColumn",[](lua_State* L){
         double id=luaL_checknumber(L,1);
         if(!(id>=1 && id<=255 && id==std::floor(id))) return luaL_error(L,"Invalid material");
@@ -109,6 +132,7 @@ static void start(const Bytes& vox,const std::string& code) {
     check(lua_pcall(vm,0,0,0));
     call("init");
     world.spawn(*model);
+    if(world.customStart && world.body(*model,world.feet,false)) throw std::runtime_error("Spawn blocked");
     world.rebuild(*model);
 }
 static bool tap(const Camera& camera,float u,float v,int tool=0,bool first=false) {
@@ -203,21 +227,28 @@ int main() {
     auto bridge=read("bridge.vox"), task=read("main.lua");
     start(bridge,std::string(task.begin(),task.end()));
     for(int i=0;i<200;i++) world.advance(*model,.02,{1,0,0});
-    assert(world.player.x>16 && world.player.x<17);
+    assert(world.player.x>24 && world.player.x<25);
     for(int i=0;i<45;i++) world.advance(*model,.02,{1,0,0},true);
-    assert(world.player.x>17 && world.crouched);
+    assert(world.player.x>25 && world.crouched);
     for(int i=0;i<100;i++) world.advance(*model,.02,{1,0,0});
-    assert(world.player.x>24 && world.player.x<25 && !world.crouched);
+    assert(world.player.x>32 && world.player.x<33 && !world.crouched);
     for(int i=0;i<40;i++) world.advance(*model,.02,{1,0,i==0?1.f:0.f});
-    assert(world.player.x>26);
+    assert(world.player.x>34);
     world.spawn(*model);
     auto aim=camera(0,0,1,true);
-    assert(world.scale==4);
+    assert(world.scale==4 && world.playerSize==1.5f && world.customStart && world.finish[38]==2);
+    world.support.scan(*model,true);
+    assert(world.support.falling.empty());
+    for(float y:{41.5f,113.5f}) {
+        auto aimPoint=V{80.1f,y,16.5f};
+        assert(trace(*model,aim.eye,aimPoint+aim.eye*(-1)).id==11);
+    }
     for(float y:{40.5f,112.5f}) {
-        aim.eye={-22,y+1,16.5f};
+        aim.eye={10,y+1,16.5f};
         assert(!tap(aim,0,0,0,true));
         assert(tap(aim,0,0,1,true));
-        assert(model->material(48,int(y)+3,16));
+        assert(model->material(80,int(y)+3,16));
+        assert(world.pieces.back().bounce>.4f);
         assert(world.support.falling.size()<3000);
         aim.eye.y=y+3;
         assert(tap(aim,0,0,1,true));
@@ -227,8 +258,8 @@ int main() {
     assert(objective.find("падает")!=std::string::npos);
     for(int i=0;i<120;++i) world.advance(*model,1.f/60,{});
     call("tick",.1);
-    assert(world.support.falling.empty() && model->material(48,78,35));
-    assert(!model->material(48,78,38));
+    assert(world.support.falling.empty() && model->material(80,78,35));
+    assert(!model->material(80,78,38));
     assert(objective.find("выполнено")!=std::string::npos);
     float rest=world.player.z;
     world.advance(*model,.05,{0,0,1});
@@ -242,17 +273,17 @@ int main() {
     assert(world.crouch>0 && world.crouch<1 && world.player.z<rest);
     for(int i=0;i<10;i++) world.advance(*model,.02,{},true);
     assert(world.crouched && world.crouch==1);
-    world.feet={4.5f,19.5f,1.001f};
-    assert(model->place(18,78,12,2));
+    world.feet={12.5f,19.5f,1.001f};
+    assert(model->place(50,78,14,2));
     world.advance(*model,.02,{});
     assert(world.crouched);
-    model->erase(18,78,12);
+    model->erase(50,78,14);
     world.advance(*model,.02,{});
     assert(!world.crouched);
-    aim.eye={29,78,33};
+    aim.eye={61,78,33};
     int before=removed;
     assert(tap(aim,0,0,2,true) && removed>before+1);
-    for (auto s:{"while true do end","os.execute('test')","local a={} while true do a={a,a,a,a,a,a,a,a} end","\033Lua"}) {
+    for (auto s:{"SetFinish(1,9)","SetStart(-1,0,0)","while true do end","os.execute('test')","local a={} while true do a={a,a,a,a,a,a,a,a} end","\033Lua"}) {
         try {start(vox,s); assert(false);} catch(const std::runtime_error&) {}
     }
     stop();
@@ -304,8 +335,8 @@ extern "C" JNIEXPORT jstring JNICALL Java_org_opentd_beta_Home_render(
     try {
         if(init) { gpu.init(); return nullptr; }
         if(!model || !w || !h) return nullptr;
-        float a[13];
-        env->GetFloatArrayRegion(input,0,13,a);
+        float a[14];
+        env->GetFloatArrayRegion(input,0,14,a);
         if(a[7]) world.spawn(*model);
         bool first=a[3]!=0;
         V motion{};
@@ -316,6 +347,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_org_opentd_beta_Home_render(
         world.flash=a[9]!=0;
         world.tool=first?int(a[10]):-1; world.swing=a[11];
         world.sky=int(a[12]);
+        world.enhanced=a[13]!=0;
         world.advance(*model,dt,motion,first && a[8]!=0);
         static float time=0;
         time+=std::min(dt,.08f);
