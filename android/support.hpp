@@ -9,6 +9,7 @@ struct Support {
     std::vector<unsigned char> moving;
     std::vector<int> falling;
     float speed=0,offset=0;
+    int dropped=0;
     int landed=0;
     void scan(const Volume& v,bool edit) {
         int w=v.width(),h=v.height(),plane=w*h,n=plane*v.depth();
@@ -42,11 +43,11 @@ struct Support {
             [&](int i){return !moving[i];}),falling.end());
         if(falling.empty()) speed=offset=0;
     }
-    bool advance(Volume& v,float dt) {
+    bool advance(Volume& v,float dt,float scale) {
         if(falling.empty()) return false;
         int w=v.width(),h=v.height(),plane=w*h;
-        offset+=speed*dt+16*dt*dt;
-        speed+=32*dt;
+        offset+=speed*dt+16*scale*dt*dt;
+        speed+=32*scale*dt;
         bool changed=false;
         while(offset>=1 && !falling.empty()) {
             offset-=1;
@@ -59,8 +60,10 @@ struct Support {
                 i-=plane;
                 moving[i]=1;
             }
+            ++dropped;
+            auto count=falling.size();
             scan(v,false);
-            changed=true;
+            if(falling.size()!=count) changed=true;
         }
         return changed;
     }

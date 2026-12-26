@@ -40,7 +40,7 @@ public class Home extends Activity {
     public void onCreate(Bundle b) {
         super.onCreate(b);
         journal=new File(getFilesDir(),"beta.log");
-        log("openTD 0.4.0-beta.1 / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
+        log("openTD 0.5.0-beta.1 / Android API "+Build.VERSION.SDK_INT+" / "+Build.SUPPORTED_ABIS[0]);
         menu();
     }
     void layout() {
@@ -73,7 +73,7 @@ public class Home extends Activity {
         board=null;
         run(null,null,null,null,0);
         layout();
-        label("openTD   /   BETA 04   /   GLES 3",15,MINT);
+        label("openTD   /   BETA 05   /   GLES 3",15,MINT);
         label("Мои сценарии",30,Color.WHITE);
         button("＋  Импорт ZIP",v->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),1));
@@ -197,6 +197,12 @@ public class Home extends Activity {
             status.setTextSize(13);
             status.setMaxLines(2);
             top.addView(status,new LinearLayout.LayoutParams(0,-1,1));
+            String[] skies={"День","Закат","Ночь","Цикл"};
+            control(top,skies[0],v->{
+                board.sky=(board.sky+1)%skies.length;
+                ((Button)v).setText(skies[board.sky]);
+                log("sky="+board.sky);
+            });
             control(top,"Свет",v->{
                 board.flash=!board.flash;
                 ((Button)v).setText(board.flash?"Свет ✓":"Свет");
@@ -259,7 +265,7 @@ public class Home extends Activity {
             if(board.frame[3]>0) log("objective changed removed="+board.frame[3]);
         }
         if(m!=null || touch!=null) {
-            log("scene "+board.frame[0]+"x"+board.frame[1]+"x"+board.frame[2]+" tool="+board.tool+" removed="+board.frame[3]);
+            log("scene "+board.frame[0]+"x"+board.frame[1]+"x"+board.frame[2]+" tool="+board.tool+" removed="+board.frame[3]+" faces="+board.frame[4]+" falling="+board.frame[5]+" stepMs="+(SystemClock.uptimeMillis()-now));
 
         }
     }
@@ -299,14 +305,14 @@ public class Home extends Activity {
         super.onDestroy();
     }
     class Board extends GLSurfaceView implements GLSurfaceView.Renderer {
-        final int[] frame=new int[4];
-        final float[] input=new float[10];
+        final int[] frame=new int[6];
+        final float[] input=new float[13];
         final int slop=ViewConfiguration.get(Home.this).getScaledTouchSlop();
         final ScaleGestureDetector pinch;
         final View hud;
         volatile float yaw=0,pitch=-.29f,zoom=1.87f,forward,strafe;
-        int tool=1;
-        long strike;
+        volatile int tool=1,sky;
+        volatile long strike;
         final java.util.concurrent.atomic.AtomicBoolean jump=new java.util.concurrent.atomic.AtomicBoolean();
         volatile boolean first=true,low,flash;
         final java.util.concurrent.atomic.AtomicBoolean spawn=new java.util.concurrent.atomic.AtomicBoolean();
@@ -320,32 +326,6 @@ public class Home extends Activity {
                 final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
                 protected void onDraw(Canvas c) {
                     if(!first)return;
-                    float t=Math.min(1,(SystemClock.uptimeMillis()-strike)/260f);
-                    if(t<1) postInvalidateOnAnimation();
-                    c.save();
-                    c.translate(getWidth()*.84f,getHeight());
-                    float scale=getHeight()/360f;
-                    c.scale(scale,scale);
-                    c.rotate(-26-24*(float)Math.sin(t*Math.PI));
-                    p.setColor(0xff352a26);
-                    c.drawRect(-10,-142,10,20,p);
-                    p.setColor(0xff966039);
-                    c.drawRect(-9,-142,3,20,p);
-                    int span=tool==2?40:tool==1?34:52;
-                    int depth=tool==0?13:35;
-                    p.setColor(0xff233140);
-                    c.drawRect(-span,-150,span,-150+depth,p);
-                    p.setColor(0xff586778);
-                    c.drawRect(-span,-150,span,-145,p);
-                    p.setColor(tool==1?0xffef9c30:0xff8c9ca6);
-                    c.drawRect(-span+5,-145,span-8,-150+depth-4,p);
-                    if(tool==1) {
-                        p.setColor(0xff374659);
-                        c.drawRect(-74,-138,-34,-128,p);
-                        p.setColor(0xffa4afbd);
-                        for(int i=0;i<5;i++) c.drawRect(-72+i*7,-139,-69+i*7,-127,p);
-                    }
-                    c.restore();
                     float x=walk<0?getWidth()*.21f:stickX,y=walk<0?getHeight()*.73f:stickY;
                     p.setColor(0x55ffffff);
                     c.drawCircle(x,y,dp(43),p);
@@ -392,6 +372,8 @@ public class Home extends Activity {
         public void onDrawFrame(GL10 gl) {
             if(failed)return;
             long now=SystemClock.elapsedRealtimeNanos();
+            input[10]=tool;input[12]=sky;
+            input[11]=Math.max(0,1-(SystemClock.uptimeMillis()-strike)/280f);
             input[0]=yaw;input[1]=pitch;input[2]=zoom;input[3]=first?1:0;
             input[4]=forward;input[5]=strafe;input[6]=jump.getAndSet(false)?1:0;input[8]=low?1:0;input[9]=flash?1:0;input[7]=spawn.getAndSet(false)?1:0;
             check(render(width,height,input,(now-previous)*1e-9f,false));

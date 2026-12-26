@@ -25,14 +25,23 @@ int main() {
     auto v=Volume::load(opentd::Bytes(std::istreambuf_iterator<char>(s),{}));
     Camera c(v,0,-.29,1.24);
     World w;
-    w.spawn(v); c.eye=w.player;w.rebuild(v);
+    w.scale=4; w.tool=1; w.spawn(v); c.eye=w.player*w.scale;w.rebuild(v);
     gpu.draw(w,c,800,360);
     unsigned char pixels[360][800][4];
     glReadPixels(0,0,800,360,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
     assert(pixels[180][400][0]!=pixels[0][0][0]);
     std::cout<<"P6\n800 360\n255\n";
     for(int y=359;y>=0;y--)for(auto& p:pixels[y]) std::cout.write((char*)p,3);
+    w.sky=2;
+    gpu.draw(w,c,800,360);
+    unsigned char night[4];
+    glReadPixels(0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,night);
+    assert(night[0]<pixels[0][0][0]);
+    w.sky=3; w.skyTime=60;
+    assert(w.daylight()<.01f);
     w.flash=true;
+    for(int i:{0,1,2}) {w.tool=i;w.swing=.5;gpu.draw(w,c,800,360);}
+    w.tool=-1;
     c=Camera(v,-.65,.35,1.87);
     Hit hit=trace(v,c.eye,c.forward);
     assert(hit.id && v.erase(hit.cell[0],hit.cell[1],hit.cell[2]));
@@ -42,7 +51,7 @@ int main() {
         gpu.draw(w,c,800,360);
     }
     assert(w.pieces.size()==8);
-    c.eye=w.player;
+    c.eye=w.player*w.scale;
     gpu.draw(w,c,800,360);
     glFinish();
     assert(glGetError()==GL_NO_ERROR);

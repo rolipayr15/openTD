@@ -13,6 +13,8 @@ curl --retry 3 -fsSL https://www.lua.org/ftp/lua-5.1.5.tar.gz -o lua.tar.gz
 echo '2640fc56a795f29d28ef15e13c34a47e223960b0240e8cb0a82d9b0738695333  lua.tar.gz' | sha256sum -c
 tar xzf lua.tar.gz
 src=lua-5.1.5/src
+make -C "$src" generic
+(cd ../telemetry && ../android/lua-5.1.5/src/lua test.lua)
 files=("$src"/{lapi,lcode,ldebug,ldo,ldump,lfunc,lgc,llex,lmem,lobject,lopcodes,lparser,lstate,lstring,ltable,ltm,lundump,lvm,lzio,lauxlib}.c)
 gcc -O2 -c "${files[@]}"
 g++ -std=c++17 -I"$src" -DHOST engine.cpp ../volume.cpp *.o -o test-engine

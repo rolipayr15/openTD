@@ -15,6 +15,14 @@ struct World {
     V player{},feet{},velocity{};
     bool grounded=false,crouched=false,flash=false;
     int fragileColumn=0;
+    float scale=1;
+    int tool=-1;
+    float swing=0,skyTime=0;
+    int sky=0;
+    float daylight() const {
+        if(sky==3) return .5f+.5f*std::cos(skyTime*.05235988f);
+        return sky==0?1.f:sky==1?.46f:0.f;
+    }
     bool jumping=false;
     float stride=0,crouch=0,bob=0;
     V lamps[2]{};
@@ -24,14 +32,15 @@ struct World {
         velocity={};
         stride=crouch=bob=0; jumping=false;
         crouched=false; grounded=true;
-        feet={-5.5f,v.height()*.5f,.002f};
+        feet={-5.5f,v.height()*.5f/scale,.002f};
         player=feet+V{0,0,eyeHeight()};
     }
-    static bool body(const Volume& v,V feet,bool low) {
+    bool body(const Volume& v,V feet,bool low) {
+        feet=feet*scale;
         if(feet.z<0) return true;
-        for(int x=int(floor(feet.x-.38f));x<=int(floor(feet.x+.38f));++x)
-        for(int y=int(floor(feet.y-.38f));y<=int(floor(feet.y+.38f));++y)
-        for(int z=int(floor(feet.z));z<=int(floor(feet.z+(low?1.5f:2.88f)));++z)
+        for(int x=int(floor(feet.x-.38f*scale));x<=int(floor(feet.x+.38f*scale));++x)
+        for(int y=int(floor(feet.y-.38f*scale));y<=int(floor(feet.y+.38f*scale));++y)
+        for(int z=int(floor(feet.z));z<=int(floor(feet.z+(low?1.5f:2.88f)*scale));++z)
             if(solid(v,x,y,z)) return true;
         return false;
     }
@@ -82,24 +91,31 @@ struct World {
         return false;
     }
     void rebuild(const Volume& v) {
-        surface.clear(); lights=0;
+        surface.clear(); lights=0; support.dropped=0;
+        unsigned exposed=0;
         for(int z=0;z<v.depth();++z) for(int y=0;y<v.height();++y) for(int x=0;x<v.width();++x) {
             int id=v.material(x,y,z);
             if(!id || (solid(v,x+1,y,z)&&solid(v,x-1,y,z)&&solid(v,x,y+1,z)&&
                        solid(v,x,y-1,z)&&solid(v,x,y,z+1)&&solid(v,x,y,z-1))) continue;
-            if(surface.size()>=120000) throw std::runtime_error("GPU: over 120000 surface voxels");
+            if(++exposed>120000) throw std::runtime_error("GPU: over 120000 surface voxels");
             V center{x+.5f,y+.5f,z+.5f};
             unsigned color=v.color(id);
-            if(color==0xffffcd4bu && lights<2) lamps[lights++]=center;
+            if(color==0xffffcd4bu && lights<2 && (!lights || std::abs(lamps[0].y-center.y)>4*scale)) lamps[lights++]=center;
             if(!color) color=0xff808080u | ((id*7919)&0x7f7f7f);
             float shade=1;
-            if(v.width()*v.height()*v.depth()<150000 &&
-               trace(v,center+V{-.36f,.26f,.501f},{-.54f,.39f,.75f}).id) shade=.77f;
+            if((scale>1 || v.width()*v.height()*v.depth()<150000) &&
+               trace(v,center+V{-.36f,.26f,.501f},{-.54f,.39f,.75f}).id) shade=.53f;
             unsigned mask=0;
             for(int dz=-1;dz<=1;++dz) for(int dy=-1;dy<=1;++dy) for(int dx=-1;dx<=1;++dx)
                 if(solid(v,x+dx,y+dy,z+dz)) mask|=1u<<(13+dx+3*dy+9*dz);
             if(!support.moving.empty() && support.moving[(z*v.height()+y)*v.width()+x]) mask|=1u<<31;
-            surface.push_back({center,1,color,shade,mask});
+            // Emit only exposed faces. Bits 27..29 encode axis and sign.
+            constexpr int bits[]={14,12,16,10,22,4};
+            for(unsigned face=0;face<6;face++) {
+                if(mask&(1u<<bits[face])) continue;
+                if(z==0 && face==5) continue;
+                surface.push_back({center,1,color,shade,mask|(face<<27)});
+            }
         }
         ++revision;
     }
@@ -129,7 +145,8 @@ struct World {
     }
     void advance(Volume& v,float dt,V motion,bool low=false) {
         dt=std::clamp(dt,0.f,.08f);
-        if(support.advance(v,dt)) rebuild(v);
+        skyTime=sky==3?skyTime+dt:0;
+        if(support.advance(v,dt,scale)) rebuild(v);
         while(dt>0) {
             float t=std::min(dt,1.f/120);
             dt-=t;

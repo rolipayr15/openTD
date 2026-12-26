@@ -35,3 +35,7 @@
 [Официальный ролик](https://teardowngame.com/assets/img/video2.mp4) показывает вид от первого лица, тёплое направленное освещение, затенённые участки и дымку. Он не даёт надёжных измерений прыжка и приседания. В проект включены только собственные сцены.
 
 В [справочнике Lua](https://teardowngame.com/modding/api.html#GetPlayerCrouch) описаны численное состояние приседания, отдельная настройка скорости в приседе, IsPlayerJumping и IsPlayerGrounded. Значения для openTD выбраны самостоятельно. В единицах сетки скорость ходьбы 8, в приседе 3, начальная вертикальная скорость прыжка 15, ускорение вниз 32. Переход в присед занимает примерно 0,14 с. Для испытания используется проход высотой две ячейки. Совпадение с параметрами другой игры не проверено.
+
+## Диагностика 0.5
+
+[API 2.3.0](https://teardowngame.com/modding/api.html) описывает GetPlayerParam, GetPlayerTransform (позиция ног), GetPlayerCameraTransform, GetPlayerVelocity, GetPlayerCrouch, IsPlayerGrounded, IsPlayerJumping, GetEnvironmentProperty, GetPostProcessingProperty и пространство savegame.mod. [Документация по версиям скриптов](https://teardowngame.com/experimental/index.html) различает обычные одиночные моды и многопользовательские скрипты. Probe использует одиночные колбэки init, tick, update и draw. Конкретный набор свойств окружения зависит от версии и сцены. Измерения на реальном ПК ещё не получены. Сетка 4× и период изменения света 120 с в openTD выбраны для тестирования.
