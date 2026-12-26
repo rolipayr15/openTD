@@ -2,6 +2,7 @@
 !/.gitignore
 !/*.java
 !/*.cpp
+!/*.hpp
 !/*.xml
 !/*.sh
 !/*.py

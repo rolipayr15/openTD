@@ -58,7 +58,7 @@ Volume Volume::load(const Bytes& b) {
     require(tag(0)=="VOX " && word(4)==150 && tag(8)=="MAIN");
     require(word(12)==0 && word(16)==b.size()-20);
     std::uint32_t x=0,y=0,z=0,count=0;
-    std::size_t data=0;
+    std::size_t data=0,rgba=0;
     for (std::size_t p=20; p<b.size();) {
         require(b.size()-p>=12);
         const auto name=tag(p);
@@ -76,7 +76,7 @@ Volume Volume::load(const Bytes& b) {
             require(count<=x*y*z && len==4+4*count);
             data=p+4;
         } else if (name=="RGBA") {
-            require(len==1024); // Only material indices are loaded.
+            require(!rgba && len==1024); rgba=p;
         } else if (name=="PACK") {
             require(len==4 && word(p)==1);
         } else {
@@ -86,6 +86,8 @@ Volume Volume::load(const Bytes& b) {
     }
     require(data!=0);
     Volume result(x,y,z);
+    if (rgba) for (int i=1;i<=255;++i,rgba+=4)
+        result.palette[i]=0xff000000u | (b[rgba]<<16) | (b[rgba+1]<<8) | b[rgba+2];
     for (unsigned i=0; i<count; ++i,data+=4) {
         const auto a=b[data], c=b[data+1], e=b[data+2], m=b[data+3];
         require(a<x && c<y && e<z && m);

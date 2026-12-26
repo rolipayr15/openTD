@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-#include "../volume.hpp"
+#include "ray.hpp"
+using namespace view3d;
 #include <cstdlib>
 #include <memory>
 #include <stdexcept>
@@ -10,6 +11,13 @@ extern "C" {
 }
 using namespace opentd;
 static std::unique_ptr<Volume> model;
+// The render thread only reads immutable snapshots.
+static std::shared_ptr<const Volume> snapshot;
+static void publish() {
+    std::shared_ptr<const Volume> copy;
+    if(model) copy=std::make_shared<Volume>(*model);
+    std::atomic_store(&snapshot,copy);
+}
 static lua_State* vm;
 static size_t used;
 static int removed;
@@ -58,6 +66,7 @@ static void stop() {
     if (vm) lua_close(vm);
     vm=nullptr;
     model.reset();
+    publish();
 }
 static void start(const Bytes& vox,const std::string& code) {
     stop();
@@ -79,9 +88,11 @@ static void start(const Bytes& vox,const std::string& code) {
     check(lua_pcall(vm,0,0,0));
     call("init");
 }
-static void tap(int y,int z) {
-    int x=model->firstX(y,z);
-    if (x>=0 && model->erase(x,y,z)) ++removed;
+static bool tap(const Camera& camera,float u,float v) {
+    auto h=trace(*model,camera.eye,camera.ray(u,v));
+    if (!h.id || !model->erase(h.cell[0],h.cell[1],h.cell[2])) return false;
+    ++removed;
+    return true;
 }
 #ifdef HOST
 #include <fstream>
@@ -93,7 +104,24 @@ static Bytes read(const char* f) {
 int main() {
     auto vox=read("beacon.vox"), script=read("demo/main.lua");
     start(vox,std::string(script.begin(),script.end()));
-    for (int i=0;i<12;i++) {tap(10,i+2); call("tick",0.1);}
+    assert(!trace(*model,{-1,-1,0},{1,0,0}).id);
+    assert(trace(*model,{-1,10.5,1.5},{1,0,0}).cell[0]==0);
+    assert(trace(*model,{22,10.5,1.5},{-1,0,0}).cell[0]==20);
+    assert(trace(*model,{10.5,10.5,30},{0,0,-1}).cell[2]==23);
+    publish();
+    auto old=std::atomic_load(&snapshot);
+    for (int i=0;i<12;i++) {
+        Camera c(*model,i*.52f,.35f,1.85f);
+        Hit h=trace(*model,c.eye,c.ray(0,0));
+        assert(h.id && tap(c,0,0));
+        assert(!model->material(h.cell[0],h.cell[1],h.cell[2]));
+        assert(old->material(h.cell[0],h.cell[1],h.cell[2]));
+        assert(!tap(c,8,8));
+        call("tick",0.1);
+    }
+    int pixels[101*101];
+    draw(*model,{*model,0,.4f,1.85f},101,101,true,pixels);
+    assert(pixels[0]!=pixels[5100]);
     assert(removed==12 && objective.find("выполнено")!=std::string::npos);
     for (auto s:{"while true do end","os.execute('test')","local a={} while true do a={a,a,a,a,a,a,a,a} end","\033Lua"}) {
         try {start(vox,s); assert(false);} catch(const std::runtime_error&) {}
@@ -114,7 +142,7 @@ static jbyteArray output(JNIEnv* env,const std::string& s) {
     return a;
 }
 extern "C" JNIEXPORT jbyteArray JNICALL Java_org_opentd_beta_Home_run(
-    JNIEnv* env,jobject,jbyteArray vox,jbyteArray code,jintArray frame,jint y,jint z,jdouble dt) {
+    JNIEnv* env,jobject,jbyteArray vox,jbyteArray code,jintArray frame,jfloatArray touch,jdouble dt) {
     try {
         if (!frame) {stop(); return nullptr;}
         if (vox) {
@@ -122,22 +150,30 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_org_opentd_beta_Home_run(
             start(bytes(env,vox),std::string(script.begin(),script.end()));
         }
         if (!model || !vm) throw std::runtime_error("No scene");
-        if (y>=0) tap(y,z);
+        if (touch) {
+            float a[5];
+            env->GetFloatArrayRegion(touch,0,5,a);
+            tap(Camera(*model,a[0],a[1],a[2]),a[3],a[4]);
+        }
         call("tick",dt);
-        if (vox || y>=0) {
-            int w=model->height(),h=model->depth();
-            std::vector<jint> pixels(3+w*h);
-            pixels[0]=w; pixels[1]=h; pixels[2]=removed;
-            for(int j=0;j<h;++j) for(int i=0;i<w;++i) {
-                int x=model->firstX(i,j);
-                if(x>=0) pixels[3+j*w+i]=model->material(x,i,j)+256*x;
-            }
-            env->SetIntArrayRegion(frame,0,pixels.size(),pixels.data());
+        if (vox || touch) {
+            publish();
+            jint stats[]={model->width(),model->height(),model->depth(),removed};
+            env->SetIntArrayRegion(frame,0,4,stats);
         }
         return output(env,objective);
     } catch (const std::exception& e) {
         stop();
         return output(env,std::string(1,'\0')+e.what());
     }
+}
+extern "C" JNIEXPORT void JNICALL Java_org_opentd_beta_Home_render(
+    JNIEnv* env,jobject,jintArray frame,jint w,jint h,jfloat yaw,jfloat pitch,jfloat zoom,jboolean quality) {
+    auto v=std::atomic_load(&snapshot);
+    if (!v || w<1 || h<1 || w>1024 || h>1024 || env->GetArrayLength(frame)<w*h) return;
+    jint* pixels=env->GetIntArrayElements(frame,nullptr);
+    if (!pixels) return;
+    draw(*v,Camera(*v,yaw,pitch,zoom),w,h,quality,pixels);
+    env->ReleaseIntArrayElements(frame,pixels,0);
 }
 #endif

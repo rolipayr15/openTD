@@ -26,6 +26,11 @@ int main() {
         bad[offset]=254;
         reject(bad);
     }
+    auto rgba=b;
+    rgba.insert(rgba.end(),{'R','G','B','A',0,4,0,0,0,0,0,0,12,34,56,255});
+    rgba.resize(b.size()+1036);
+    rgba[16]=64; rgba[17]=4;
+    assert(Volume::load(rgba).color(1)==0xff0c2238);
     b[63]=0;
     reject(b);
 }
